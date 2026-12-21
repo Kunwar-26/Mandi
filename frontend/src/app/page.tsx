@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 type BaseUnit = "kg" | "L" | "pcs";
 type FlagType = "ok" | "watch" | "overcharged";
 type ToneType = "polite" | "firm" | "urgent";
-type TabType = "audit" | "orders" | "vendors";
+type TabType = "audit" | "orders" | "vendors" | "matching" | "recipes" | "gpo";
 type POStatus = "draft" | "sent" | "confirmed" | "received" | "cancelled";
 
 interface NormalizedLineItem {
@@ -66,6 +66,68 @@ interface PurchaseOrder {
   delivery_note: string | null;
 }
 
+interface MatchLineResult {
+  ingredient_name: string;
+  unit: BaseUnit;
+  po_amount: number;
+  received_amount: number;
+  invoiced_amount: number;
+  qty_variance: number;
+  rate_variance: number;
+  overcharge_amount: number;
+  status: "matched" | "short_shipped" | "rate_mismatch" | "overbilled";
+  note: string;
+}
+
+interface ThreeWayMatchResponse {
+  match_status: "matched" | "discrepancy";
+  vendor_name: string;
+  total_po_amount: number;
+  total_received_amount: number;
+  total_invoiced_amount: number;
+  payable_recommended: number;
+  total_disputed_amount: number;
+  lines: MatchLineResult[];
+}
+
+interface RecipeIngredientCost {
+  ingredient_name: string;
+  qty_per_dish: number;
+  unit: BaseUnit;
+  current_unit_price: number;
+  line_cost: floatNumber;
+}
+
+type floatNumber = number;
+
+interface RecipeCost {
+  id: string;
+  dish_name: string;
+  category: string;
+  selling_price: number;
+  target_food_cost_pct: number;
+  total_ingredient_cost: number;
+  actual_food_cost_pct: number;
+  gross_margin_inr: number;
+  margin_alert: boolean;
+  ingredients: RecipeIngredientCost[];
+}
+
+interface GPOPool {
+  id: string;
+  city: string;
+  neighborhood: string;
+  ingredient_name: string;
+  unit: BaseUnit;
+  target_bulk_qty: number;
+  committed_qty: number;
+  participating_outlets: number;
+  market_unit_price: number;
+  pooled_unit_price: number;
+  discount_pct: number;
+  status: "open" | "locked" | "fulfilled";
+}
+
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
 function formatINR(value: number): string {
@@ -79,7 +141,7 @@ function formatINR(value: number): string {
 export default function Home() {
   const [activeTab, setActiveTab] = useState<TabType>("audit");
 
-  // Audit state
+  // Phase 1 state
   const [audit, setAudit] = useState<InvoiceAuditResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -88,7 +150,6 @@ export default function Home() {
   const [draftText, setDraftText] = useState("");
   const [copied, setCopied] = useState(false);
 
-  // Vendors & POs state
   const [vendors, setVendors] = useState<Vendor[]>([]);
   const [orders, setOrders] = useState<PurchaseOrder[]>([]);
   const [poVendorId, setPoVendorId] = useState("");
@@ -100,27 +161,35 @@ export default function Home() {
   const [vendorNameInput, setVendorNameInput] = useState("");
   const [vendorWaInput, setVendorWaInput] = useState("");
 
-  async function loadProcurementData() {
+  // Phase 2 state
+  const [matchResult, setMatchResult] = useState<ThreeWayMatchResponse | null>(null);
+  const [recipes, setRecipes] = useState<RecipeCost[]>([]);
+  const [gpoPools, setGpoPools] = useState<GPOPool[]>([]);
+  const [gpoJoinQty, setGpoJoinQty] = useState<Record<string, string>>({});
+
+  async function loadAllData() {
     try {
-      const [vRes, poRes] = await Promise.all([
+      const [vRes, poRes, recRes, gpoRes] = await Promise.all([
         fetch(`${API_BASE}/api/v1/vendors`),
         fetch(`${API_BASE}/api/v1/purchase-orders`),
+        fetch(`${API_BASE}/api/v1/recipes`),
+        fetch(`${API_BASE}/api/v1/gpo/pools`),
       ]);
       if (vRes.ok) {
         const vData: Vendor[] = await vRes.json();
         setVendors(vData);
         if (!poVendorId && vData.length > 0) setPoVendorId(vData[0].id);
       }
-      if (poRes.ok) {
-        setOrders(await poRes.json());
-      }
+      if (poRes.ok) setOrders(await poRes.json());
+      if (recRes.ok) setRecipes(await recRes.json());
+      if (gpoRes.ok) setGpoPools(await gpoRes.json());
     } catch {
       // Backend might not be running during static render
     }
   }
 
   useEffect(() => {
-    loadProcurementData();
+    loadAllData();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -276,6 +345,62 @@ export default function Home() {
     }
   }
 
+  async function runSampleThreeWayMatch() {
+    const res = await fetch(`${API_BASE}/api/v1/matching/three-way`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        vendor_name: "Gupta Dairy & Wholesale Traders",
+        lines: [
+          {
+            ingredient_name: "Amul Butter",
+            unit: "kg",
+            po_qty: 20,
+            po_unit_price: 520,
+            received_qty: 18,
+            invoiced_qty: 20,
+            invoiced_unit_price: 575,
+          },
+          {
+            ingredient_name: "Refined Sunflower Oil",
+            unit: "L",
+            po_qty: 45,
+            po_unit_price: 142,
+            received_qty: 45,
+            invoiced_qty: 45,
+            invoiced_unit_price: 163.33,
+          },
+          {
+            ingredient_name: "Fresh Paneer",
+            unit: "kg",
+            po_qty: 4,
+            po_unit_price: 310,
+            received_qty: 4,
+            invoiced_qty: 4,
+            invoiced_unit_price: 310,
+          },
+        ],
+      }),
+    });
+    if (res.ok) {
+      setMatchResult(await res.json());
+    }
+  }
+
+  async function handleJoinGpo(poolId: string) {
+    const qty = Number(gpoJoinQty[poolId] || "25");
+    if (qty <= 0) return;
+    const res = await fetch(`${API_BASE}/api/v1/gpo/pools/${poolId}/join`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ qty }),
+    });
+    if (res.ok) {
+      const updated: GPOPool = await res.json();
+      setGpoPools((prev) => prev.map((p) => (p.id === poolId ? updated : p)));
+    }
+  }
+
   const whatsappUrl = audit
     ? `https://wa.me/${(audit.vendor_phone || "").replace(/\D/g, "")}?text=${encodeURIComponent(
         draftText
@@ -292,23 +417,26 @@ export default function Home() {
             </span>
             <div>
               <h1 className="text-lg font-semibold tracking-tight">MANDI</h1>
-              <p className="text-xs text-[#6E6259]">AI Purchasing Manager · Phase 1 MVP</p>
+              <p className="text-xs text-[#6E6259]">AI Purchasing Manager · Phase 1 & 2</p>
             </div>
           </div>
 
-          <nav className="flex rounded-xl border border-[#E7DFD3] bg-[#F5EFE6] p-1 text-sm">
+          <nav className="flex flex-wrap rounded-xl border border-[#E7DFD3] bg-[#F5EFE6] p-1 text-xs sm:text-sm">
             {(
               [
                 ["audit", "Invoice Audit"],
                 ["orders", "Purchase Orders"],
-                ["vendors", "Suppliers & Scorecard"],
+                ["vendors", "Suppliers"],
+                ["matching", "3-Way Match"],
+                ["recipes", "Recipe Costing"],
+                ["gpo", "Group Buying"],
               ] as [TabType, string][]
             ).map(([key, label]) => (
               <button
                 key={key}
                 type="button"
                 onClick={() => setActiveTab(key)}
-                className={`rounded-lg px-3.5 py-1.5 font-medium transition ${
+                className={`rounded-lg px-3 py-1.5 font-medium transition ${
                   activeTab === key
                     ? "bg-white text-[#1F1A17] shadow-xs"
                     : "text-[#6E6259] hover:text-[#1F1A17]"
@@ -783,6 +911,244 @@ export default function Home() {
                 </table>
               </div>
             </section>
+          </div>
+        )}
+
+        {activeTab === "matching" && (
+          <div className="space-y-6">
+            <section className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#E7DFD3] bg-[#FFFDF9] p-6">
+              <div>
+                <h2 className="text-xl font-semibold">3-Way PO-to-Invoice Matching</h2>
+                <p className="mt-1 text-sm text-[#5A4E45]">
+                  Catch short-shipments and rate mismatches by comparing Purchase Order ↔ Kitchen
+                  Received Qty ↔ Vendor Bill before paying.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={runSampleThreeWayMatch}
+                className="rounded-xl bg-[#C84B31] px-4 py-2.5 text-sm font-medium text-white hover:bg-[#AE3E26]"
+              >
+                Run Sample 3-Way Match
+              </button>
+            </section>
+
+            {matchResult && (
+              <div className="space-y-4">
+                <div className="grid gap-4 sm:grid-cols-3">
+                  <div className="rounded-xl border border-[#E7DFD3] bg-[#FFFDF9] p-4">
+                    <p className="text-xs uppercase text-[#6E6259]">Invoiced Total</p>
+                    <p className="mt-1 text-2xl font-semibold">
+                      {formatINR(matchResult.total_invoiced_amount)}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-[#D4E4D4] bg-[#F2F8F2] p-4">
+                    <p className="text-xs uppercase text-[#2E5E2E]">Recommended Payable</p>
+                    <p className="mt-1 text-2xl font-semibold text-[#1E4620]">
+                      {formatINR(matchResult.payable_recommended)}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-red-200 bg-red-50 p-4">
+                    <p className="text-xs uppercase text-red-700">Disputed Overcharge</p>
+                    <p className="mt-1 text-2xl font-semibold text-red-800">
+                      {formatINR(matchResult.total_disputed_amount)}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="overflow-hidden rounded-2xl border border-[#E7DFD3] bg-[#FFFDF9]">
+                  <table className="w-full text-left text-sm">
+                    <thead className="bg-[#F5EFE6] text-xs uppercase text-[#5A4E45]">
+                      <tr>
+                        <th className="px-4 py-3">Ingredient</th>
+                        <th className="px-4 py-3">PO / Received</th>
+                        <th className="px-4 py-3">Invoiced</th>
+                        <th className="px-4 py-3">Overcharge</th>
+                        <th className="px-4 py-3">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#EFE8DC]">
+                      {matchResult.lines.map((l) => (
+                        <tr key={l.ingredient_name}>
+                          <td className="px-4 py-3">
+                            <div className="font-medium">{l.ingredient_name}</div>
+                            <div className="text-xs text-[#6E6259]">{l.note}</div>
+                          </td>
+                          <td className="px-4 py-3">
+                            {formatINR(l.po_amount)} / {formatINR(l.received_amount)}
+                          </td>
+                          <td className="px-4 py-3">{formatINR(l.invoiced_amount)}</td>
+                          <td className="px-4 py-3 font-medium text-[#C84B31]">
+                            {formatINR(l.overcharge_amount)}
+                          </td>
+                          <td className="px-4 py-3">
+                            <span
+                              className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium capitalize ${
+                                l.status === "matched"
+                                  ? "bg-emerald-100 text-emerald-800"
+                                  : "bg-red-100 text-red-800"
+                              }`}
+                            >
+                              {l.status.replace("_", " ")}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {activeTab === "recipes" && (
+          <div className="space-y-6">
+            <div>
+              <h2 className="text-xl font-semibold">Dynamic Recipe Costing</h2>
+              <p className="mt-1 text-sm text-[#5A4E45]">
+                Dish food-cost % updates automatically as ingredient benchmark & invoice prices
+                move.
+              </p>
+            </div>
+            <div className="grid gap-6 md:grid-cols-2">
+              {recipes.map((r) => (
+                <div
+                  key={r.id}
+                  className="space-y-4 rounded-2xl border border-[#E7DFD3] bg-[#FFFDF9] p-5"
+                >
+                  <div className="flex items-start justify-between">
+                    <div>
+                      <h3 className="text-lg font-semibold">{r.dish_name}</h3>
+                      <p className="text-xs uppercase text-[#6E6259]">
+                        {r.category} · Menu Price {formatINR(r.selling_price)}
+                      </p>
+                    </div>
+                    <span
+                      className={`rounded-full px-3 py-1 text-xs font-semibold ${
+                        r.margin_alert
+                          ? "bg-red-100 text-red-800"
+                          : "bg-emerald-100 text-emerald-800"
+                      }`}
+                    >
+                      {r.actual_food_cost_pct}% Food Cost (Target {r.target_food_cost_pct}%)
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3 rounded-xl bg-[#FAF7F2] p-3 text-sm">
+                    <div>
+                      <p className="text-xs text-[#6E6259]">Ingredient Cost</p>
+                      <p className="font-semibold">{formatINR(r.total_ingredient_cost)}</p>
+                    </div>
+                    <div>
+                      <p className="text-xs text-[#6E6259]">Gross Margin</p>
+                      <p className="font-semibold text-[#1E4620]">
+                        {formatINR(r.gross_margin_inr)}
+                      </p>
+                    </div>
+                  </div>
+
+                  <ul className="divide-y divide-[#EFE8DC] text-xs">
+                    {r.ingredients.map((ing) => (
+                      <li
+                        key={ing.ingredient_name}
+                        className="flex items-center justify-between py-2"
+                      >
+                        <span>
+                          {ing.ingredient_name} ({ing.qty_per_dish} {ing.unit})
+                        </span>
+                        <span className="font-medium">{formatINR(ing.line_cost)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {activeTab === "gpo" && (
+          <div className="space-y-6">
+            <div>
+              <h2 className="text-xl font-semibold">Neighborhood Group Purchasing (GPO)</h2>
+              <p className="mt-1 text-sm text-[#5A4E45]">
+                Pool staple orders with nearby cafés and kitchens to unlock distributor bulk
+                discounts.
+              </p>
+            </div>
+            <div className="grid gap-6 md:grid-cols-3">
+              {gpoPools.map((pool) => {
+                const pct = Math.min(
+                  100,
+                  Math.round((pool.committed_qty / pool.target_bulk_qty) * 100)
+                );
+                return (
+                  <div
+                    key={pool.id}
+                    className="flex flex-col justify-between space-y-4 rounded-2xl border border-[#E7DFD3] bg-[#FFFDF9] p-5"
+                  >
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-medium text-[#6E6259]">
+                          {pool.neighborhood}
+                        </span>
+                        <span className="rounded-full bg-[#F2F8F2] px-2.5 py-0.5 text-xs font-semibold text-[#1E4620]">
+                          -{pool.discount_pct}% Bulk
+                        </span>
+                      </div>
+                      <h3 className="text-lg font-semibold">{pool.ingredient_name}</h3>
+                      <div className="flex items-baseline gap-2">
+                        <span className="text-xl font-bold text-[#C84B31]">
+                          {formatINR(pool.pooled_unit_price)}/{pool.unit}
+                        </span>
+                        <span className="text-xs text-[#6E6259] line-through">
+                          {formatINR(pool.market_unit_price)}/{pool.unit}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="flex justify-between text-xs text-[#5A4E45]">
+                        <span>
+                          {pool.committed_qty} / {pool.target_bulk_qty} {pool.unit}
+                        </span>
+                        <span>{pool.participating_outlets} outlets</span>
+                      </div>
+                      <div className="h-2 overflow-hidden rounded-full bg-[#EFE8DC]">
+                        <div
+                          className="h-full rounded-full bg-[#C84B31]"
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                    </div>
+
+                    {pool.status === "open" ? (
+                      <div className="flex gap-2">
+                        <input
+                          type="number"
+                          value={gpoJoinQty[pool.id] ?? "25"}
+                          onChange={(e) =>
+                            setGpoJoinQty((prev) => ({ ...prev, [pool.id]: e.target.value }))
+                          }
+                          className="w-20 rounded-xl border border-[#D8CEC0] px-2.5 py-1.5 text-sm"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleJoinGpo(pool.id)}
+                          className="flex-1 rounded-xl bg-[#C84B31] px-3 py-1.5 text-sm font-medium text-white hover:bg-[#AE3E26]"
+                        >
+                          Commit {pool.unit}
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="rounded-xl bg-[#F5EFE6] py-2 text-center text-xs font-semibold uppercase text-[#5A4E45]">
+                        Pool {pool.status}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           </div>
         )}
       </main>
