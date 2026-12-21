@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import uuid
 
+from app.core.db import get_supabase_client
 from app.schemas.phase2 import (
     GPOPoolRead,
     MatchLineResult,
@@ -13,9 +14,13 @@ from app.schemas.phase2 import (
     ThreeWayMatchResponse,
 )
 from app.services.audit import DEFAULT_BENCHMARKS_INR
-from app.services.repository import get_historical_benchmarks
+from app.services.repository import (
+    DEFAULT_OUTLET_ID,
+    get_historical_benchmarks,
+    is_supabase_configured,
+)
 
-# Seeded recipes for instant Phase 2 costing demo
+# Seeded recipes for instant Phase 2 costing demo / initial outlet seed
 _MEM_RECIPES: dict[str, RecipeCreate] = {
     "rec-butter-chicken": RecipeCreate(
         dish_name="Butter Chicken Bowl",
@@ -94,7 +99,9 @@ _MEM_GPO_POOLS: dict[str, GPOPoolRead] = {
 }
 
 
-def run_three_way_match(payload: ThreeWayMatchRequest) -> ThreeWayMatchResponse:
+def run_three_way_match(
+    payload: ThreeWayMatchRequest, outlet_id: str = DEFAULT_OUTLET_ID
+) -> ThreeWayMatchResponse:
     """Compare PO, received kitchen quantities, and invoiced amounts."""
     results: list[MatchLineResult] = []
     total_po = 0.0
@@ -156,7 +163,7 @@ def run_three_way_match(payload: ThreeWayMatchRequest) -> ThreeWayMatchResponse:
             )
         )
 
-    return ThreeWayMatchResponse(
+    response = ThreeWayMatchResponse(
         match_status="discrepancy" if has_discrepancy else "matched",
         vendor_name=payload.vendor_name,
         total_po_amount=round(total_po, 2),
@@ -167,9 +174,31 @@ def run_three_way_match(payload: ThreeWayMatchRequest) -> ThreeWayMatchResponse:
         lines=results,
     )
 
+    if is_supabase_configured():
+        client = get_supabase_client()
+        client.table("outlets").upsert(
+            {"id": outlet_id, "name": "Demo Kitchen", "business_type": "restaurant"},
+            on_conflict="id",
+        ).execute()
+        client.table("invoice_matches").insert(
+            {
+                "outlet_id": outlet_id,
+                "match_status": response.match_status,
+                "total_po_amount": response.total_po_amount,
+                "total_received_amount": response.total_received_amount,
+                "total_invoiced_amount": response.total_invoiced_amount,
+                "variance_amount": response.total_disputed_amount,
+                "discrepancies_json": [line.model_dump() for line in results],
+            }
+        ).execute()
 
-def _compute_recipe_cost(recipe_id: str, recipe: RecipeCreate) -> RecipeCostRead:
-    live_prices = {**DEFAULT_BENCHMARKS_INR, **get_historical_benchmarks()}
+    return response
+
+
+def _compute_recipe_cost(
+    recipe_id: str, recipe: RecipeCreate, outlet_id: str = DEFAULT_OUTLET_ID
+) -> RecipeCostRead:
+    live_prices = {**DEFAULT_BENCHMARKS_INR, **get_historical_benchmarks(outlet_id)}
     ing_costs: list[RecipeIngredientCost] = []
     total_cost = 0.0
 
@@ -204,35 +233,186 @@ def _compute_recipe_cost(recipe_id: str, recipe: RecipeCreate) -> RecipeCostRead
     )
 
 
-def list_recipes() -> list[RecipeCostRead]:
-    return [_compute_recipe_cost(rid, rec) for rid, rec in _MEM_RECIPES.items()]
+def list_recipes(outlet_id: str = DEFAULT_OUTLET_ID) -> list[RecipeCostRead]:
+    if not is_supabase_configured():
+        return [_compute_recipe_cost(rid, rec, outlet_id) for rid, rec in _MEM_RECIPES.items()]
+
+    client = get_supabase_client()
+    resp = (
+        client.table("recipes")
+        .select("*, recipe_ingredients(*)")
+        .eq("outlet_id", outlet_id)
+        .execute()
+    )
+    if not resp.data:
+        return [_compute_recipe_cost(rid, rec, outlet_id) for rid, rec in _MEM_RECIPES.items()]
+
+    computed: list[RecipeCostRead] = []
+    for row in resp.data:
+        ings = [
+            RecipeIngredientInput(
+                ingredient_name=i["ingredient_name"],
+                qty_per_dish=float(i["qty_per_dish"]),
+                unit=i["unit"],
+            )
+            for i in (row.get("recipe_ingredients") or [])
+        ]
+        if not ings:
+            continue
+        rec = RecipeCreate(
+            dish_name=row["dish_name"],
+            category=row.get("category") or "main",
+            selling_price=float(row["selling_price"]),
+            target_food_cost_pct=float(row.get("target_food_cost_pct") or 30.0),
+            ingredients=ings,
+        )
+        computed.append(_compute_recipe_cost(row["id"], rec, outlet_id))
+    return computed
 
 
-def create_recipe(payload: RecipeCreate) -> RecipeCostRead:
-    rid = f"rec-{uuid.uuid4().hex[:8]}"
-    _MEM_RECIPES[rid] = payload
-    return _compute_recipe_cost(rid, payload)
+def create_recipe(payload: RecipeCreate, outlet_id: str = DEFAULT_OUTLET_ID) -> RecipeCostRead:
+    if not is_supabase_configured():
+        rid = f"rec-{uuid.uuid4().hex[:8]}"
+        _MEM_RECIPES[rid] = payload
+        return _compute_recipe_cost(rid, payload, outlet_id)
+
+    client = get_supabase_client()
+    client.table("outlets").upsert(
+        {"id": outlet_id, "name": "Demo Kitchen", "business_type": "restaurant"},
+        on_conflict="id",
+    ).execute()
+    rec_resp = (
+        client.table("recipes")
+        .insert(
+            {
+                "outlet_id": outlet_id,
+                "dish_name": payload.dish_name,
+                "category": payload.category,
+                "selling_price": payload.selling_price,
+                "target_food_cost_pct": payload.target_food_cost_pct,
+            }
+        )
+        .execute()
+    )
+    rec_id = rec_resp.data[0]["id"]
+    for ing in payload.ingredients:
+        client.table("recipe_ingredients").insert(
+            {
+                "recipe_id": rec_id,
+                "ingredient_name": ing.ingredient_name,
+                "qty_per_dish": ing.qty_per_dish,
+                "unit": ing.unit,
+            }
+        ).execute()
+    return _compute_recipe_cost(rec_id, payload, outlet_id)
 
 
 def list_gpo_pools() -> list[GPOPoolRead]:
-    return list(_MEM_GPO_POOLS.values())
+    if not is_supabase_configured():
+        return list(_MEM_GPO_POOLS.values())
+
+    client = get_supabase_client()
+    resp = client.table("gpo_pools").select("*").order("created_at").execute()
+    if not resp.data:
+        for pool in _MEM_GPO_POOLS.values():
+            client.table("gpo_pools").insert(
+                {
+                    "city": pool.city,
+                    "neighborhood": pool.neighborhood,
+                    "ingredient_name": pool.ingredient_name,
+                    "unit": pool.unit,
+                    "target_bulk_qty": pool.target_bulk_qty,
+                    "committed_qty": pool.committed_qty,
+                    "market_unit_price": pool.market_unit_price,
+                    "pooled_unit_price": pool.pooled_unit_price,
+                    "status": pool.status,
+                }
+            ).execute()
+        resp = client.table("gpo_pools").select("*").order("created_at").execute()
+
+    pools: list[GPOPoolRead] = []
+    for row in resp.data or []:
+        market = float(row["market_unit_price"])
+        pooled = float(row["pooled_unit_price"])
+        discount = round(((market - pooled) / market) * 100, 1) if market > 0 else 0.0
+        pools.append(
+            GPOPoolRead(
+                id=row["id"],
+                city=row["city"],
+                neighborhood=row["neighborhood"],
+                ingredient_name=row["ingredient_name"],
+                unit=row["unit"],
+                target_bulk_qty=float(row["target_bulk_qty"]),
+                committed_qty=float(row["committed_qty"]),
+                participating_outlets=8,
+                market_unit_price=market,
+                pooled_unit_price=pooled,
+                discount_pct=discount,
+                status=row["status"],
+            )
+        )
+    return pools
 
 
-def join_gpo_pool(pool_id: str, qty: float) -> GPOPoolRead:
-    pool = _MEM_GPO_POOLS.get(pool_id)
-    if not pool:
+def join_gpo_pool(
+    pool_id: str, qty: float, outlet_id: str = DEFAULT_OUTLET_ID
+) -> GPOPoolRead:
+    if not is_supabase_configured():
+        pool = _MEM_GPO_POOLS.get(pool_id)
+        if not pool:
+            raise ValueError(f"GPO pool '{pool_id}' not found.")
+        if pool.status != "open":
+            raise ValueError(f"GPO pool '{pool_id}' is already {pool.status}.")
+
+        new_committed = round(pool.committed_qty + qty, 2)
+        new_status = "locked" if new_committed >= pool.target_bulk_qty else "open"
+        updated = pool.model_copy(
+            update={
+                "committed_qty": new_committed,
+                "participating_outlets": pool.participating_outlets + 1,
+                "status": new_status,
+            }
+        )
+        _MEM_GPO_POOLS[pool_id] = updated
+        return updated
+
+    client = get_supabase_client()
+    resp = client.table("gpo_pools").select("*").eq("id", pool_id).limit(1).execute()
+    if not resp.data:
         raise ValueError(f"GPO pool '{pool_id}' not found.")
-    if pool.status != "open":
-        raise ValueError(f"GPO pool '{pool_id}' is already {pool.status}.")
+    row = resp.data[0]
+    if row["status"] != "open":
+        raise ValueError(f"GPO pool '{pool_id}' is already {row['status']}.")
 
-    new_committed = round(pool.committed_qty + qty, 2)
-    new_status = "locked" if new_committed >= pool.target_bulk_qty else "open"
-    updated = pool.model_copy(
-        update={
-            "committed_qty": new_committed,
-            "participating_outlets": pool.participating_outlets + 1,
-            "status": new_status,
-        }
+    new_committed = round(float(row["committed_qty"]) + qty, 2)
+    target = float(row["target_bulk_qty"])
+    new_status = "locked" if new_committed >= target else "open"
+
+    client.table("outlets").upsert(
+        {"id": outlet_id, "name": "Demo Kitchen", "business_type": "restaurant"},
+        on_conflict="id",
+    ).execute()
+    client.table("gpo_commitments").insert(
+        {"pool_id": pool_id, "outlet_id": outlet_id, "qty": qty}
+    ).execute()
+    client.table("gpo_pools").update(
+        {"committed_qty": new_committed, "status": new_status}
+    ).eq("id", pool_id).execute()
+
+    market = float(row["market_unit_price"])
+    pooled = float(row["pooled_unit_price"])
+    discount = round(((market - pooled) / market) * 100, 1) if market > 0 else 0.0
+    return GPOPoolRead(
+        id=row["id"],
+        city=row["city"],
+        neighborhood=row["neighborhood"],
+        ingredient_name=row["ingredient_name"],
+        unit=row["unit"],
+        target_bulk_qty=target,
+        committed_qty=new_committed,
+        participating_outlets=9,
+        market_unit_price=market,
+        pooled_unit_price=pooled,
+        discount_pct=discount,
+        status=new_status,  # type: ignore[arg-type]
     )
-    _MEM_GPO_POOLS[pool_id] = updated
-    return updated

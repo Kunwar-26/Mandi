@@ -5,7 +5,7 @@ from typing import Any
 
 from app.core.config import settings
 from app.core.db import get_supabase_client
-from app.schemas.invoice import InvoiceAuditResponse
+from app.schemas.invoice import InvoiceAuditResponse, InvoiceSummaryRead
 from app.schemas.procurement import (
     POLineItem,
     POStatus,
@@ -47,6 +47,7 @@ _MEM_VENDORS: dict[str, VendorRead] = {
     ),
 }
 _MEM_POS: dict[str, PurchaseOrderRead] = {}
+_MEM_INVOICES: list[InvoiceSummaryRead] = []
 
 
 def is_supabase_configured() -> bool:
@@ -100,11 +101,52 @@ def get_historical_benchmarks(outlet_id: str = DEFAULT_OUTLET_ID) -> dict[str, f
         return {}
 
 
+def list_invoices(outlet_id: str = DEFAULT_OUTLET_ID) -> list[InvoiceSummaryRead]:
+    """Return recent audited invoices for the active outlet."""
+    if not is_supabase_configured():
+        return list(reversed(_MEM_INVOICES))
+
+    client = get_supabase_client()
+    resp = (
+        client.table("invoices")
+        .select("id, invoice_number, invoice_date, total_amount, status, created_at, vendors(name)")
+        .eq("outlet_id", outlet_id)
+        .order("created_at", desc=True)
+        .limit(50)
+        .execute()
+    )
+    items: list[InvoiceSummaryRead] = []
+    for row in resp.data or []:
+        vendor_info = row.get("vendors") or {}
+        items.append(
+            InvoiceSummaryRead(
+                id=row["id"],
+                vendor_name=vendor_info.get("name") or "Supplier",
+                invoice_number=row.get("invoice_number"),
+                invoice_date=row.get("invoice_date"),
+                total_amount=float(row.get("total_amount") or 0.0),
+                status=row.get("status") or "audited",
+                created_at=row.get("created_at"),
+            )
+        )
+    return items
+
+
 def persist_audit_result(
     audit: InvoiceAuditResponse, outlet_id: str = DEFAULT_OUTLET_ID
 ) -> None:
     """Persist audited invoice, line items, and price history to Supabase when configured."""
     if not is_supabase_configured():
+        _MEM_INVOICES.append(
+            InvoiceSummaryRead(
+                id=f"inv-{uuid.uuid4().hex[:8]}",
+                vendor_name=audit.vendor_name,
+                invoice_number=audit.invoice_number,
+                invoice_date=audit.invoice_date,
+                total_amount=audit.total_amount,
+                status="audited",
+            )
+        )
         return
     client = get_supabase_client()
 

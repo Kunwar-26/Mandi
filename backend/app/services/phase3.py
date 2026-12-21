@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import uuid
+from datetime import date, timedelta
 
+from app.core.db import get_supabase_client
 from app.schemas.phase3 import (
     ExpiryAlertRead,
     IngredientForecast,
@@ -11,6 +13,7 @@ from app.schemas.phase3 import (
     WasteSummaryItem,
 )
 from app.services.audit import DEFAULT_BENCHMARKS_INR
+from app.services.repository import DEFAULT_OUTLET_ID, is_supabase_configured
 
 _MEM_BATCHES: list[dict] = [
     {
@@ -79,9 +82,35 @@ def _classify_expiry(ingredient: str, days: int) -> tuple[str, str]:
     return "fresh", "Stock window healthy; keep standard reorder cadence"
 
 
-def list_expiry_alerts() -> list[ExpiryAlertRead]:
+def list_expiry_alerts(outlet_id: str = DEFAULT_OUTLET_ID) -> list[ExpiryAlertRead]:
+    rows = _MEM_BATCHES
+    if is_supabase_configured():
+        client = get_supabase_client()
+        resp = (
+            client.table("stock_batches")
+            .select("*")
+            .eq("outlet_id", outlet_id)
+            .order("expiry_date")
+            .execute()
+        )
+        if resp.data:
+            today = date.today()
+            rows = []
+            for r in resp.data:
+                exp = date.fromisoformat(r["expiry_date"])
+                days_left = max(0, (exp - today).days)
+                rows.append(
+                    {
+                        "id": r["id"],
+                        "ingredient_name": r["ingredient_name"],
+                        "qty_remaining": float(r["qty_remaining"]),
+                        "unit": r["unit"],
+                        "days_until_expiry": days_left,
+                    }
+                )
+
     alerts: list[ExpiryAlertRead] = []
-    for batch in sorted(_MEM_BATCHES, key=lambda b: b["days_until_expiry"]):
+    for batch in sorted(rows, key=lambda b: b["days_until_expiry"]):
         severity, rec = _classify_expiry(batch["ingredient_name"], batch["days_until_expiry"])
         alerts.append(
             ExpiryAlertRead(
@@ -97,17 +126,42 @@ def list_expiry_alerts() -> list[ExpiryAlertRead]:
     return alerts
 
 
-def add_stock_batch(payload: StockBatchCreate) -> ExpiryAlertRead:
-    bid = f"bat-{uuid.uuid4().hex[:8]}"
-    _MEM_BATCHES.append(
-        {
-            "id": bid,
-            "ingredient_name": payload.ingredient_name,
-            "qty_remaining": payload.qty_remaining,
-            "unit": payload.unit,
-            "days_until_expiry": payload.days_until_expiry,
-        }
-    )
+def add_stock_batch(
+    payload: StockBatchCreate, outlet_id: str = DEFAULT_OUTLET_ID
+) -> ExpiryAlertRead:
+    if not is_supabase_configured():
+        bid = f"bat-{uuid.uuid4().hex[:8]}"
+        _MEM_BATCHES.append(
+            {
+                "id": bid,
+                "ingredient_name": payload.ingredient_name,
+                "qty_remaining": payload.qty_remaining,
+                "unit": payload.unit,
+                "days_until_expiry": payload.days_until_expiry,
+            }
+        )
+    else:
+        client = get_supabase_client()
+        client.table("outlets").upsert(
+            {"id": outlet_id, "name": "Demo Kitchen", "business_type": "restaurant"},
+            on_conflict="id",
+        ).execute()
+        exp_date = (date.today() + timedelta(days=payload.days_until_expiry)).isoformat()
+        resp = (
+            client.table("stock_batches")
+            .insert(
+                {
+                    "outlet_id": outlet_id,
+                    "ingredient_name": payload.ingredient_name,
+                    "qty_remaining": payload.qty_remaining,
+                    "unit": payload.unit,
+                    "expiry_date": exp_date,
+                }
+            )
+            .execute()
+        )
+        bid = resp.data[0]["id"]
+
     severity, rec = _classify_expiry(payload.ingredient_name, payload.days_until_expiry)
     return ExpiryAlertRead(
         id=bid,
@@ -120,9 +174,29 @@ def add_stock_batch(payload: StockBatchCreate) -> ExpiryAlertRead:
     )
 
 
-def list_waste_analytics() -> list[WasteSummaryItem]:
+def list_waste_analytics(outlet_id: str = DEFAULT_OUTLET_ID) -> list[WasteSummaryItem]:
+    rows = list(_MEM_WASTE)
+    if is_supabase_configured():
+        client = get_supabase_client()
+        resp = client.table("waste_logs").select("*").eq("outlet_id", outlet_id).execute()
+        if resp.data:
+            agg: dict[str, dict] = {}
+            for r in resp.data:
+                name = r["ingredient_name"]
+                if name not in agg:
+                    agg[name] = {
+                        "ingredient_name": name,
+                        "unit": r["unit"],
+                        "purchased_qty_30d": 100.0,
+                        "wasted_qty_30d": 0.0,
+                    }
+                agg[name]["wasted_qty_30d"] = round(
+                    agg[name]["wasted_qty_30d"] + float(r["wasted_qty"]), 2
+                )
+            rows = list(agg.values())
+
     items: list[WasteSummaryItem] = []
-    for row in _MEM_WASTE:
+    for row in rows:
         purchased = row["purchased_qty_30d"]
         wasted = row["wasted_qty_30d"]
         pct = round((wasted / purchased) * 100, 1) if purchased > 0 else 0.0
@@ -143,21 +217,42 @@ def list_waste_analytics() -> list[WasteSummaryItem]:
     return sorted(items, key=lambda x: x.estimated_loss_inr, reverse=True)
 
 
-def log_waste(payload: WasteLogCreate) -> list[WasteSummaryItem]:
-    for row in _MEM_WASTE:
-        if row["ingredient_name"].lower() == payload.ingredient_name.lower():
-            row["wasted_qty_30d"] = round(row["wasted_qty_30d"] + payload.wasted_qty, 2)
-            break
-    else:
-        _MEM_WASTE.append(
-            {
-                "ingredient_name": payload.ingredient_name,
-                "unit": payload.unit,
-                "purchased_qty_30d": max(payload.wasted_qty * 5, 20.0),
-                "wasted_qty_30d": payload.wasted_qty,
-            }
-        )
-    return list_waste_analytics()
+def log_waste(
+    payload: WasteLogCreate, outlet_id: str = DEFAULT_OUTLET_ID
+) -> list[WasteSummaryItem]:
+    if not is_supabase_configured():
+        for row in _MEM_WASTE:
+            if row["ingredient_name"].lower() == payload.ingredient_name.lower():
+                row["wasted_qty_30d"] = round(row["wasted_qty_30d"] + payload.wasted_qty, 2)
+                break
+        else:
+            _MEM_WASTE.append(
+                {
+                    "ingredient_name": payload.ingredient_name,
+                    "unit": payload.unit,
+                    "purchased_qty_30d": max(payload.wasted_qty * 5, 20.0),
+                    "wasted_qty_30d": payload.wasted_qty,
+                }
+            )
+        return list_waste_analytics(outlet_id)
+
+    client = get_supabase_client()
+    client.table("outlets").upsert(
+        {"id": outlet_id, "name": "Demo Kitchen", "business_type": "restaurant"},
+        on_conflict="id",
+    ).execute()
+    unit_price = DEFAULT_BENCHMARKS_INR.get(payload.ingredient_name, 50.0)
+    client.table("waste_logs").insert(
+        {
+            "outlet_id": outlet_id,
+            "ingredient_name": payload.ingredient_name,
+            "wasted_qty": payload.wasted_qty,
+            "unit": payload.unit,
+            "reason": payload.reason,
+            "estimated_loss_inr": round(payload.wasted_qty * unit_price, 2),
+        }
+    ).execute()
+    return list_waste_analytics(outlet_id)
 
 
 def list_price_forecasts() -> list[IngredientForecast]:

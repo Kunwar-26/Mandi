@@ -72,3 +72,15 @@ class CounterOfferRequest(BaseModel):
     items: list[NormalizedLineItem]
     tone: Literal["polite", "firm", "urgent"] = "polite"
     currency: Decimal = Decimal("1.0")
+
+
+class InvoiceSummaryRead(BaseModel):
+    """Compact summary of a previously audited invoice."""
+
+    id: str
+    vendor_name: str
+    invoice_number: str | None = None
+    invoice_date: str | None = None
+    total_amount: float
+    status: str
+    created_at: str | None = None

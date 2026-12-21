@@ -4,16 +4,32 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 
 from app.core.auth import get_current_outlet_id
 from app.core.config import settings
-from app.schemas.invoice import CounterOfferRequest, InvoiceAuditResponse
+from app.schemas.invoice import (
+    CounterOfferRequest,
+    InvoiceAuditResponse,
+    InvoiceSummaryRead,
+)
 from app.services.audit import (
     DEFAULT_BENCHMARKS_INR,
     audit_extracted_invoice,
     build_counter_offer_drafts,
 )
 from app.services.ocr import demo_extracted_invoice, extract_invoice_with_gemini
-from app.services.repository import get_historical_benchmarks, persist_audit_result
+from app.services.repository import (
+    get_historical_benchmarks,
+    list_invoices,
+    persist_audit_result,
+)
 
 router = APIRouter(prefix="/invoices", tags=["invoices"])
+
+
+@router.get("", response_model=list[InvoiceSummaryRead])
+async def get_invoice_history(
+    outlet_id: Annotated[str, Depends(get_current_outlet_id)],
+) -> list[InvoiceSummaryRead]:
+    """List recently audited invoices for the active outlet."""
+    return list_invoices(outlet_id=outlet_id)
 
 ALLOWED_MIME_TYPES = {
     "image/jpeg",

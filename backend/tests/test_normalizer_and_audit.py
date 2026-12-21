@@ -56,6 +56,10 @@ def test_demo_invoice_audit_endpoint() -> None:
     assert data["total_estimated_savings"] > 2000
     assert "Amul Butter" in data["whatsapp_counter_offer"]
 
+    history = client.get("/api/v1/invoices")
+    assert history.status_code == 200
+    assert any(inv["vendor_name"] == "Gupta Dairy & Wholesale Traders" for inv in history.json())
+
 
 def test_regenerate_counter_offer_tone() -> None:
     demo = client.post("/api/v1/invoices/audit/demo").json()

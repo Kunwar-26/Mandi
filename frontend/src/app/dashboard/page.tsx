@@ -375,6 +375,16 @@ export default function Home() {
 
   const [accessToken, setAccessToken] = useState<string | null>(null);
   const [userEmail, setUserEmail] = useState<string | null>(null);
+  const [invoiceHistory, setInvoiceHistory] = useState<
+    {
+      id: string;
+      vendor_name: string;
+      invoice_number: string | null;
+      invoice_date: string | null;
+      total_amount: number;
+      status: string;
+    }[]
+  >([]);
 
   function authHeaders(extra?: Record<string, string>): Record<string, string> {
     const base: Record<string, string> = { ...(extra ?? {}) };
@@ -387,14 +397,15 @@ export default function Home() {
       ? { Authorization: `Bearer ${tokenOverride}` }
       : {};
     try {
-      const [vRes, poRes, recRes, gpoRes, expRes, wstRes, fctRes] = await Promise.all([
+      const [vRes, poRes, recRes, gpoRes, expRes, wstRes, fctRes, invRes] = await Promise.all([
         fetch(`${API_BASE}/api/v1/vendors`, { headers }),
         fetch(`${API_BASE}/api/v1/purchase-orders`, { headers }),
-        fetch(`${API_BASE}/api/v1/recipes`),
+        fetch(`${API_BASE}/api/v1/recipes`, { headers }),
         fetch(`${API_BASE}/api/v1/gpo/pools`),
-        fetch(`${API_BASE}/api/v1/intelligence/expiry-alerts`),
-        fetch(`${API_BASE}/api/v1/intelligence/waste-analytics`),
+        fetch(`${API_BASE}/api/v1/intelligence/expiry-alerts`, { headers }),
+        fetch(`${API_BASE}/api/v1/intelligence/waste-analytics`, { headers }),
         fetch(`${API_BASE}/api/v1/intelligence/price-forecast`),
+        fetch(`${API_BASE}/api/v1/invoices`, { headers }),
       ]);
       if (vRes.ok) {
         const vData: Vendor[] = await vRes.json();
@@ -407,6 +418,7 @@ export default function Home() {
       if (expRes.ok) setExpiryAlerts(await expRes.json());
       if (wstRes.ok) setWasteItems(await wstRes.json());
       if (fctRes.ok) setForecasts(await fctRes.json());
+      if (invRes.ok) setInvoiceHistory(await invRes.json());
     } catch {
       // Backend may be offline during static build
     }
@@ -455,6 +467,7 @@ export default function Home() {
       setDraftText(
         channel === "whatsapp" ? data.whatsapp_counter_offer : data.email_counter_offer
       );
+      await loadAllData(accessToken);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to run demo audit");
     } finally {
@@ -470,6 +483,7 @@ export default function Home() {
       formData.append("file", file);
       const res = await fetch(`${API_BASE}/api/v1/invoices/audit`, {
         method: "POST",
+        headers: authHeaders(),
         body: formData,
       });
       if (!res.ok) {
@@ -482,6 +496,7 @@ export default function Home() {
       setDraftText(
         channel === "whatsapp" ? data.whatsapp_counter_offer : data.email_counter_offer
       );
+      await loadAllData(accessToken);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to audit invoice");
     } finally {
@@ -513,6 +528,7 @@ export default function Home() {
       setDraftText(
         channel === "whatsapp" ? data.whatsapp_counter_offer : data.email_counter_offer
       );
+      await loadAllData(accessToken);
     } catch {
       // Keep existing draft
     }
@@ -538,7 +554,7 @@ export default function Home() {
     if (!poVendorId) return;
     const res = await fetch(`${API_BASE}/api/v1/purchase-orders`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({
         vendor_id: poVendorId,
         channel: "whatsapp",
@@ -562,7 +578,7 @@ export default function Home() {
   async function updatePOStatus(poId: string, status: POStatus) {
     const res = await fetch(`${API_BASE}/api/v1/purchase-orders/${poId}/status`, {
       method: "PATCH",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({ status }),
     });
     if (res.ok) {
@@ -576,7 +592,7 @@ export default function Home() {
     if (!vendorNameInput.trim()) return;
     const res = await fetch(`${API_BASE}/api/v1/vendors`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({
         name: vendorNameInput.trim(),
         whatsapp_number: vendorWaInput.trim() || null,
@@ -595,7 +611,7 @@ export default function Home() {
   async function runSampleThreeWayMatch() {
     const res = await fetch(`${API_BASE}/api/v1/matching/three-way`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({
         vendor_name: "Gupta Dairy & Wholesale Traders",
         lines: [
@@ -637,7 +653,7 @@ export default function Home() {
     if (qty <= 0) return;
     const res = await fetch(`${API_BASE}/api/v1/gpo/pools/${poolId}/join`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({ qty }),
     });
     if (res.ok) {
@@ -650,7 +666,7 @@ export default function Home() {
     e.preventDefault();
     const res = await fetch(`${API_BASE}/api/v1/intelligence/stock-batches`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({
         ingredient_name: batchIng,
         qty_remaining: Number(batchQty) || 1,
@@ -670,7 +686,7 @@ export default function Home() {
     e.preventDefault();
     const res = await fetch(`${API_BASE}/api/v1/intelligence/waste-logs`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({
         ingredient_name: wasteIng,
         wasted_qty: Number(wasteQty) || 1,
@@ -1109,6 +1125,47 @@ export default function Home() {
                     </section>
                   </div>
                 </div>
+              )}
+              {invoiceHistory.length > 0 && (
+                <section className="overflow-hidden rounded-xl border border-black/8 bg-white">
+                  <div className="border-b border-black/8 px-5 py-4">
+                    <h3 className="text-sm font-medium">
+                      Recent audited bills ({invoiceHistory.length})
+                    </h3>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-sm">
+                      <thead className="border-b border-black/8 bg-[#FAF9F6] text-xs font-medium text-[#57534E]">
+                        <tr>
+                          <th className="px-4 py-3">Supplier</th>
+                          <th className="px-4 py-3">Bill number</th>
+                          <th className="px-4 py-3">Date</th>
+                          <th className="px-4 py-3 text-right">Total</th>
+                          <th className="px-4 py-3 text-right">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-black/6">
+                        {invoiceHistory.map((inv) => (
+                          <tr key={inv.id} className="hover:bg-[#FAF9F6]">
+                            <td className="px-4 py-3 font-medium">{inv.vendor_name}</td>
+                            <td className="px-4 py-3 font-mono text-xs text-[#57534E]">
+                              {inv.invoice_number || "—"}
+                            </td>
+                            <td className="px-4 py-3 font-mono text-xs tabular-nums text-[#78716C]">
+                              {inv.invoice_date || "Recent"}
+                            </td>
+                            <td className="px-4 py-3 text-right font-mono tabular-nums">
+                              {formatINR(inv.total_amount)}
+                            </td>
+                            <td className="px-4 py-3 text-right text-xs capitalize text-[#15803D]">
+                              {inv.status}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
               )}
             </div>
           )}

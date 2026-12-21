@@ -72,8 +72,10 @@ const LANDING_CSS = `
 }
 .pricing-grid > .card { grid-column: 1 / -1; }
 @media (min-width: 1024px) { .pricing-grid > .card { grid-column: auto / span 4; } }
+.pricing-grid h3 { font-size: var(--t-card); line-height: 1.3; margin: 0; }
 .price-num { font: 500 32px/1.1 var(--font-mono); color: var(--ink); margin: var(--s-3) 0 var(--s-2); }
 .price-list { list-style: none; padding: 0; margin: var(--s-4) 0 0; display: grid; gap: 8px; font-size: 14px; color: var(--muted); }
+#pricing { height: auto; padding-bottom: var(--s-8); }
 .mo-marquee__pause {
   border: 0;
   border-radius: var(--r-btn);
@@ -559,6 +561,12 @@ export default function LandingPage() {
                   <span className="d-chip">1 outlet</span>
                 </div>
                 <div className="price-num">₹0</div>
+                <div
+                  className="d-bar"
+                  style={{ "--v": "25%", "--d-accent": "#8c6418" } as React.CSSProperties}
+                >
+                  <i />
+                </div>
                 <p>Up to 25 bills a month. Instant audit and WhatsApp counter-offers.</p>
                 <div className="d-note__line">
                   <i>✓</i>
@@ -576,6 +584,12 @@ export default function LandingPage() {
                   <span className="d-chip">Unlimited</span>
                 </div>
                 <div className="price-num">₹1,499</div>
+                <div
+                  className="d-bar"
+                  style={{ "--v": "65%", "--d-accent": "#8c6418" } as React.CSSProperties}
+                >
+                  <i />
+                </div>
                 <p>Per outlet monthly. Unlimited bills, PO dispatch, and accounting export.</p>
                 <div className="d-note__line">
                   <i>✓</i>
@@ -593,6 +607,12 @@ export default function LandingPage() {
                   <span className="d-chip">Multi-outlet</span>
                 </div>
                 <div className="price-num">₹2,999</div>
+                <div
+                  className="d-bar"
+                  style={{ "--v": "100%", "--d-accent": "#8c6418" } as React.CSSProperties}
+                >
+                  <i />
+                </div>
                 <p>For multi-outlet kitchens. Recipe costing, POS sync, and group buying.</p>
                 <div className="d-note__line">
                   <i>✓</i>
