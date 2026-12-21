@@ -639,6 +639,8 @@ export default function Home() {
     : "#";
 
   const activeNavItem = NAV_GROUPS.flatMap((g) => g.items).find((i) => i.key === activeTab);
+  const activeGroup =
+    NAV_GROUPS.find((g) => g.items.some((i) => i.key === activeTab)) ?? NAV_GROUPS[0];
 
   return (
     <div className="flex min-h-screen bg-[#FAF9F6] text-[#1C1917]">
@@ -691,25 +693,58 @@ export default function Home() {
 
       {/* Main Content Shell */}
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* Compact Mobile Nav */}
-        <header className="flex items-center justify-between border-b border-black/8 bg-white px-6 py-3 lg:hidden">
-          <div className="flex items-center gap-2">
-            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#B83B24] text-xs font-semibold text-white">
-              M
+        {/* Compact Grouped Tab Bar (< lg screens) */}
+        <header className="border-b border-black/8 bg-white px-4 py-3 lg:hidden">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#B83B24] text-xs font-semibold text-white">
+                M
+              </div>
+              <span className="text-sm font-semibold">Mandi</span>
             </div>
-            <span className="text-sm font-semibold">Mandi</span>
+
+            <div className="flex rounded-lg border border-black/8 bg-[#F5F3EE] p-0.5 text-xs">
+              {NAV_GROUPS.map((group) => {
+                const isGroupActive = group.label === activeGroup.label;
+                return (
+                  <button
+                    key={group.label}
+                    type="button"
+                    onClick={() => setActiveTab(group.items[0].key)}
+                    className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
+                      isGroupActive
+                        ? "bg-white text-[#1C1917] shadow-xs"
+                        : "text-[#78716C] hover:text-[#1C1917]"
+                    }`}
+                  >
+                    {group.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
-          <select
-            value={activeTab}
-            onChange={(e) => setActiveTab(e.target.value as TabType)}
-            className="rounded-lg border border-black/10 bg-[#FAF9F6] px-2.5 py-1.5 text-xs font-medium"
-          >
-            {NAV_GROUPS.flatMap((g) => g.items).map((i) => (
-              <option key={i.key} value={i.key}>
-                {i.label}
-              </option>
-            ))}
-          </select>
+
+          <div className="mt-2.5 flex flex-wrap gap-1.5 border-t border-black/6 pt-2.5">
+            {activeGroup.items.map((item) => {
+              const Icon = item.icon;
+              const active = activeTab === item.key;
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => setActiveTab(item.key)}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                    active
+                      ? "bg-[#FDF2F0] text-[#B83B24] ring-1 ring-[#B83B24]/20"
+                      : "text-[#57534E] hover:bg-[#FAF9F6] hover:text-[#1C1917]"
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
         </header>
 
         <main className="mx-auto w-full max-w-[1440px] flex-1 space-y-6 p-6 lg:p-8">
