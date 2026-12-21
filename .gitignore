@@ -1,0 +1,26 @@
+# Pitch / submission decks (never push)
+*.pptx
+Mandi_Idea_Submission_Deck.pdf
+Mandi_TurtleNinjas_Startup_Buildathon_2026.pdf
+
+# OS & editor
+.DS_Store
+.vscode/
+.idea/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Node
+node_modules/
+dist/
+.next/
