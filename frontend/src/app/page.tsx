@@ -1,11 +1,36 @@
 "use client";
 
+import {
+  AlertTriangle,
+  Check,
+  ChefHat,
+  Clock,
+  Copy,
+  FileCheck2,
+  FileSpreadsheet,
+  MessageSquare,
+  PackageCheck,
+  Send,
+  ShoppingCart,
+  TrendingUp,
+  Upload,
+  Users,
+} from "lucide-react";
 import { useEffect, useState } from "react";
 
 type BaseUnit = "kg" | "L" | "pcs";
 type FlagType = "ok" | "watch" | "overcharged";
 type ToneType = "polite" | "firm" | "urgent";
-type TabType = "audit" | "orders" | "vendors" | "matching" | "recipes" | "gpo";
+type TabType =
+  | "audit"
+  | "orders"
+  | "vendors"
+  | "matching"
+  | "recipes"
+  | "gpo"
+  | "expiry"
+  | "waste"
+  | "forecast";
 type POStatus = "draft" | "sent" | "confirmed" | "received" | "cancelled";
 
 interface NormalizedLineItem {
@@ -95,10 +120,8 @@ interface RecipeIngredientCost {
   qty_per_dish: number;
   unit: BaseUnit;
   current_unit_price: number;
-  line_cost: floatNumber;
+  line_cost: number;
 }
-
-type floatNumber = number;
 
 interface RecipeCost {
   id: string;
@@ -128,6 +151,43 @@ interface GPOPool {
   status: "open" | "locked" | "fulfilled";
 }
 
+interface ExpiryAlert {
+  id: string;
+  ingredient_name: string;
+  qty_remaining: number;
+  unit: BaseUnit;
+  days_until_expiry: number;
+  severity: "critical" | "use_soon" | "fresh";
+  recommendation: string;
+}
+
+interface WasteSummaryItem {
+  ingredient_name: string;
+  unit: BaseUnit;
+  purchased_qty_30d: number;
+  wasted_qty_30d: number;
+  waste_pct: number;
+  estimated_loss_inr: number;
+  recommended_order_cut_pct: number;
+}
+
+interface PricePoint {
+  month: string;
+  price_inr: number;
+  is_forecast: boolean;
+}
+
+interface IngredientForecast {
+  ingredient_name: string;
+  unit: BaseUnit;
+  current_price: number;
+  forecast_next_month: number;
+  expected_change_pct: number;
+  action: "lock_rate" | "buy_spot" | "stock_up";
+  rationale: string;
+  series: PricePoint[];
+}
+
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
 function formatINR(value: number): string {
@@ -137,6 +197,128 @@ function formatINR(value: number): string {
     maximumFractionDigits: 2,
   }).format(value);
 }
+
+function ForecastChart({ series }: { series: PricePoint[] }) {
+  const width = 320;
+  const height = 104;
+  const padX = 12;
+  const padY = 14;
+  const prices = series.map((p) => p.price_inr);
+  const minP = Math.min(...prices) * 0.96;
+  const maxP = Math.max(...prices) * 1.04;
+  const span = Math.max(1, maxP - minP);
+
+  const coords = series.map((pt, i) => {
+    const x = padX + (i / Math.max(1, series.length - 1)) * (width - padX * 2);
+    const y = height - padY - ((pt.price_inr - minP) / span) * (height - padY * 2);
+    return { ...pt, x, y };
+  });
+
+  const histPoints = coords.filter((c) => !c.is_forecast);
+  const forecastStart = histPoints[histPoints.length - 1];
+  const forecastPoints = forecastStart
+    ? [forecastStart, ...coords.filter((c) => c.is_forecast)]
+    : coords.filter((c) => c.is_forecast);
+
+  const toPath = (pts: typeof coords) =>
+    pts.map((p, idx) => `${idx === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+
+  return (
+    <div className="space-y-1.5">
+      <svg
+        viewBox={`0 0 ${width} ${height}`}
+        className="h-24 w-full overflow-visible"
+        role="img"
+        aria-label="Wholesale price trend"
+      >
+        <line
+          x1={padX}
+          y1={height - padY}
+          x2={width - padX}
+          y2={height - padY}
+          stroke="rgba(28,25,23,0.08)"
+          strokeWidth="1"
+        />
+        <line
+          x1={padX}
+          y1={height / 2}
+          x2={width - padX}
+          y2={height / 2}
+          stroke="rgba(28,25,23,0.06)"
+          strokeDasharray="3 3"
+          strokeWidth="1"
+        />
+        {histPoints.length > 1 && (
+          <path
+            d={toPath(histPoints)}
+            fill="none"
+            stroke="#1C1917"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        )}
+        {forecastPoints.length > 1 && (
+          <path
+            d={toPath(forecastPoints)}
+            fill="none"
+            stroke="#B83B24"
+            strokeWidth="2"
+            strokeDasharray="4 4"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        )}
+        {coords.map((c) => (
+          <circle
+            key={c.month}
+            cx={c.x}
+            cy={c.y}
+            r={c.is_forecast ? 3 : 2.5}
+            fill={c.is_forecast ? "#B83B24" : "#1C1917"}
+          />
+        ))}
+      </svg>
+      <div className="flex justify-between px-1 font-mono text-[11px] tabular-nums text-[#78716C]">
+        {series.map((p) => (
+          <span key={p.month} className={p.is_forecast ? "text-[#B83B24]" : ""}>
+            {p.month}
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+const NAV_GROUPS: {
+  label: string;
+  items: { key: TabType; label: string; icon: typeof FileSpreadsheet }[];
+}[] = [
+  {
+    label: "Procurement",
+    items: [
+      { key: "audit", label: "Invoice audit", icon: FileSpreadsheet },
+      { key: "orders", label: "Purchase orders", icon: ShoppingCart },
+      { key: "vendors", label: "Suppliers", icon: Users },
+    ],
+  },
+  {
+    label: "Cost control",
+    items: [
+      { key: "matching", label: "3-way match", icon: FileCheck2 },
+      { key: "recipes", label: "Recipe costing", icon: ChefHat },
+      { key: "gpo", label: "Group buying", icon: PackageCheck },
+    ],
+  },
+  {
+    label: "Intelligence",
+    items: [
+      { key: "expiry", label: "Expiry & stock", icon: Clock },
+      { key: "waste", label: "Waste analytics", icon: AlertTriangle },
+      { key: "forecast", label: "Price forecast", icon: TrendingUp },
+    ],
+  },
+];
 
 export default function Home() {
   const [activeTab, setActiveTab] = useState<TabType>("audit");
@@ -167,13 +349,26 @@ export default function Home() {
   const [gpoPools, setGpoPools] = useState<GPOPool[]>([]);
   const [gpoJoinQty, setGpoJoinQty] = useState<Record<string, string>>({});
 
+  // Phase 3 state
+  const [expiryAlerts, setExpiryAlerts] = useState<ExpiryAlert[]>([]);
+  const [batchIng, setBatchIng] = useState("Fresh Paneer");
+  const [batchQty, setBatchQty] = useState("5");
+  const [batchDays, setBatchDays] = useState("2");
+  const [wasteItems, setWasteItems] = useState<WasteSummaryItem[]>([]);
+  const [wasteIng, setWasteIng] = useState("Tomato");
+  const [wasteQty, setWasteQty] = useState("2");
+  const [forecasts, setForecasts] = useState<IngredientForecast[]>([]);
+
   async function loadAllData() {
     try {
-      const [vRes, poRes, recRes, gpoRes] = await Promise.all([
+      const [vRes, poRes, recRes, gpoRes, expRes, wstRes, fctRes] = await Promise.all([
         fetch(`${API_BASE}/api/v1/vendors`),
         fetch(`${API_BASE}/api/v1/purchase-orders`),
         fetch(`${API_BASE}/api/v1/recipes`),
         fetch(`${API_BASE}/api/v1/gpo/pools`),
+        fetch(`${API_BASE}/api/v1/intelligence/expiry-alerts`),
+        fetch(`${API_BASE}/api/v1/intelligence/waste-analytics`),
+        fetch(`${API_BASE}/api/v1/intelligence/price-forecast`),
       ]);
       if (vRes.ok) {
         const vData: Vendor[] = await vRes.json();
@@ -183,8 +378,11 @@ export default function Home() {
       if (poRes.ok) setOrders(await poRes.json());
       if (recRes.ok) setRecipes(await recRes.json());
       if (gpoRes.ok) setGpoPools(await gpoRes.json());
+      if (expRes.ok) setExpiryAlerts(await expRes.json());
+      if (wstRes.ok) setWasteItems(await wstRes.json());
+      if (fctRes.ok) setForecasts(await fctRes.json());
     } catch {
-      // Backend might not be running during static render
+      // Backend may be offline during static build
     }
   }
 
@@ -267,7 +465,7 @@ export default function Home() {
         channel === "whatsapp" ? data.whatsapp_counter_offer : data.email_counter_offer
       );
     } catch {
-      // Keep current draft
+      // Keep existing draft
     }
   }
 
@@ -382,9 +580,7 @@ export default function Home() {
         ],
       }),
     });
-    if (res.ok) {
-      setMatchResult(await res.json());
-    }
+    if (res.ok) setMatchResult(await res.json());
   }
 
   async function handleJoinGpo(poolId: string) {
@@ -401,74 +597,148 @@ export default function Home() {
     }
   }
 
+  async function handleAddBatch(e: React.FormEvent) {
+    e.preventDefault();
+    const res = await fetch(`${API_BASE}/api/v1/intelligence/stock-batches`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ingredient_name: batchIng,
+        qty_remaining: Number(batchQty) || 1,
+        unit: "kg",
+        days_until_expiry: Number(batchDays) || 1,
+      }),
+    });
+    if (res.ok) {
+      const created: ExpiryAlert = await res.json();
+      setExpiryAlerts((prev) =>
+        [...prev, created].sort((a, b) => a.days_until_expiry - b.days_until_expiry)
+      );
+    }
+  }
+
+  async function handleLogWaste(e: React.FormEvent) {
+    e.preventDefault();
+    const res = await fetch(`${API_BASE}/api/v1/intelligence/waste-logs`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ingredient_name: wasteIng,
+        wasted_qty: Number(wasteQty) || 1,
+        unit: "kg",
+        reason: "spoilage",
+      }),
+    });
+    if (res.ok) setWasteItems(await res.json());
+  }
+
   const whatsappUrl = audit
     ? `https://wa.me/${(audit.vendor_phone || "").replace(/\D/g, "")}?text=${encodeURIComponent(
         draftText
       )}`
     : "#";
 
+  const activeNavItem = NAV_GROUPS.flatMap((g) => g.items).find((i) => i.key === activeTab);
+
   return (
-    <div className="min-h-screen bg-[#FAF7F2] text-[#1F1A17]">
-      <header className="border-b border-[#E7DFD3] bg-[#FFFDF9]">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-6 py-4">
-          <div className="flex items-center gap-3">
-            <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#C84B31] text-sm font-bold text-white">
+    <div className="flex min-h-screen bg-[#FAF9F6] text-[#1C1917]">
+      {/* Left Sidebar Navigation */}
+      <aside className="hidden w-60 shrink-0 flex-col border-r border-black/8 bg-[#F5F3EE] px-4 py-6 lg:flex">
+        <div className="flex items-center gap-2.5 px-2">
+          <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#B83B24] text-xs font-semibold text-white">
+            M
+          </div>
+          <div>
+            <div className="text-sm font-semibold tracking-tight">Mandi</div>
+            <div className="text-xs text-[#78716C]">Purchasing ledger</div>
+          </div>
+        </div>
+
+        <nav className="mt-6 space-y-6">
+          {NAV_GROUPS.map((group) => (
+            <div key={group.label}>
+              <div className="px-2 pb-2 text-xs font-medium text-[#78716C]">{group.label}</div>
+              <div className="space-y-1">
+                {group.items.map((item) => {
+                  const Icon = item.icon;
+                  const active = activeTab === item.key;
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      onClick={() => setActiveTab(item.key)}
+                      className={`flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-sm transition-colors ${
+                        active
+                          ? "bg-white font-medium text-[#1C1917] shadow-xs ring-1 ring-black/6"
+                          : "text-[#57534E] hover:bg-black/4 hover:text-[#1C1917]"
+                      }`}
+                    >
+                      <Icon className="h-4 w-4 shrink-0 text-[#78716C]" strokeWidth={1.5} />
+                      <span>{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </nav>
+
+        <div className="mt-auto rounded-xl border border-black/8 bg-white p-3 text-xs text-[#57534E]">
+          <div className="font-medium text-[#1C1917]">Demo outlet</div>
+          <div className="mt-0.5 text-[#78716C]">Gurugram · Restaurant</div>
+        </div>
+      </aside>
+
+      {/* Main Content Shell */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* Compact Mobile Nav */}
+        <header className="flex items-center justify-between border-b border-black/8 bg-white px-6 py-3 lg:hidden">
+          <div className="flex items-center gap-2">
+            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#B83B24] text-xs font-semibold text-white">
               M
-            </span>
+            </div>
+            <span className="text-sm font-semibold">Mandi</span>
+          </div>
+          <select
+            value={activeTab}
+            onChange={(e) => setActiveTab(e.target.value as TabType)}
+            className="rounded-lg border border-black/10 bg-[#FAF9F6] px-2.5 py-1.5 text-xs font-medium"
+          >
+            {NAV_GROUPS.flatMap((g) => g.items).map((i) => (
+              <option key={i.key} value={i.key}>
+                {i.label}
+              </option>
+            ))}
+          </select>
+        </header>
+
+        <main className="mx-auto w-full max-w-[1440px] flex-1 space-y-6 p-6 lg:p-8">
+          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-black/8 pb-4">
             <div>
-              <h1 className="text-lg font-semibold tracking-tight">MANDI</h1>
-              <p className="text-xs text-[#6E6259]">AI Purchasing Manager · Phase 1 & 2</p>
+              <h1 className="text-xl font-medium tracking-tight text-[#1C1917]">
+                {activeNavItem?.label}
+              </h1>
+              <p className="mt-0.5 text-sm text-[#57534E]">
+                Normalize vendor bills, track price creep, and protect kitchen margins
+              </p>
             </div>
           </div>
 
-          <nav className="flex flex-wrap rounded-xl border border-[#E7DFD3] bg-[#F5EFE6] p-1 text-xs sm:text-sm">
-            {(
-              [
-                ["audit", "Invoice Audit"],
-                ["orders", "Purchase Orders"],
-                ["vendors", "Suppliers"],
-                ["matching", "3-Way Match"],
-                ["recipes", "Recipe Costing"],
-                ["gpo", "Group Buying"],
-              ] as [TabType, string][]
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setActiveTab(key)}
-                className={`rounded-lg px-3 py-1.5 font-medium transition ${
-                  activeTab === key
-                    ? "bg-white text-[#1F1A17] shadow-xs"
-                    : "text-[#6E6259] hover:text-[#1F1A17]"
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </nav>
-        </div>
-      </header>
-
-      <main className="mx-auto max-w-6xl space-y-8 px-6 py-8">
-        {activeTab === "audit" && (
-          <>
-            <section className="rounded-2xl border border-[#E7DFD3] bg-[#FFFDF9] p-6 shadow-xs">
-              <div className="flex flex-col gap-6 md:flex-row md:items-center md:justify-between">
-                <div className="max-w-xl space-y-2">
-                  <h2 className="text-2xl font-semibold tracking-tight">
-                    Spot vendor price creep in 30 seconds
-                  </h2>
-                  <p className="text-sm leading-relaxed text-[#5A4E45]">
-                    Upload a vendor bill (photo or PDF). MANDI normalizes local units like{" "}
-                    <span className="font-medium text-[#1F1A17]">peti, bori, and tin</span> into
-                    base rates (₹/kg, ₹/L), benchmarks against market prices, and drafts a 1-tap
-                    WhatsApp counter-offer.
+          {activeTab === "audit" && (
+            <div className="space-y-6">
+              <section className="flex flex-col justify-between gap-4 rounded-xl border border-black/8 bg-white p-6 md:flex-row md:items-center">
+                <div className="max-w-xl space-y-1">
+                  <h2 className="text-base font-medium">Audit a supplier invoice</h2>
+                  <p className="text-sm text-[#57534E]">
+                    Upload a bill photo or PDF. Mandi converts peti, bori, and tin units into ₹/kg
+                    or ₹/L and drafts a counter-offer for your approval.
                   </p>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-3">
-                  <label className="cursor-pointer rounded-xl bg-[#C84B31] px-4 py-2.5 text-sm font-medium text-white transition hover:bg-[#AE3E26]">
-                    {loading ? "Analyzing..." : "Upload Invoice (Photo / PDF)"}
+                  <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-[#B83B24] px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-[#9E311D]">
+                    <Upload className="h-4 w-4" strokeWidth={1.5} />
+                    <span>{loading ? "Analyzing" : "Upload invoice"}</span>
                     <input
                       type="file"
                       accept="image/jpeg,image/png,image/webp,application/pdf"
@@ -485,597 +755,597 @@ export default function Home() {
                     type="button"
                     onClick={runDemoAudit}
                     disabled={loading}
-                    className="rounded-xl border border-[#D8CEC0] bg-white px-4 py-2.5 text-sm font-medium text-[#1F1A17] transition hover:bg-[#F5EFE6] disabled:opacity-50"
+                    className="rounded-lg border border-black/10 bg-white px-4 py-2 text-sm font-medium text-[#1C1917] transition-colors hover:bg-[#F5F3EE] disabled:opacity-50"
                   >
-                    Try Sample Supplier Bill
+                    Try sample bill
                   </button>
                 </div>
-              </div>
+              </section>
 
               {error && (
-                <div className="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+                <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
                   {error}
                 </div>
               )}
-            </section>
 
-            {audit && (
-              <div className="space-y-6">
-                <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                  <div className="rounded-xl border border-[#E7DFD3] bg-[#FFFDF9] p-4">
-                    <p className="text-xs font-medium uppercase tracking-wider text-[#6E6259]">
-                      Supplier
-                    </p>
-                    <p className="mt-1 text-base font-semibold">{audit.vendor_name}</p>
-                    <p className="mt-0.5 text-xs text-[#6E6259]">
-                      {audit.invoice_number || "Bill"} · {audit.invoice_date || "Recent"}
-                    </p>
-                  </div>
-
-                  <div className="rounded-xl border border-[#E7DFD3] bg-[#FFFDF9] p-4">
-                    <p className="text-xs font-medium uppercase tracking-wider text-[#6E6259]">
-                      Invoice Total
-                    </p>
-                    <p className="mt-1 text-2xl font-semibold">{formatINR(audit.total_amount)}</p>
-                    <p className="mt-0.5 text-xs text-[#6E6259]">
-                      {audit.items.length} line items parsed
-                    </p>
-                  </div>
-
-                  <div className="rounded-xl border border-[#E7DFD3] bg-[#FFFDF9] p-4">
-                    <p className="text-xs font-medium uppercase tracking-wider text-[#6E6259]">
-                      Price-Creep Alerts
-                    </p>
-                    <p className="mt-1 text-2xl font-semibold text-[#C84B31]">
-                      {audit.flagged_items_count} flagged
-                    </p>
-                    <p className="mt-0.5 text-xs text-[#6E6259]">Above regional/past benchmark</p>
-                  </div>
-
-                  <div className="rounded-xl border border-[#D4E4D4] bg-[#F2F8F2] p-4">
-                    <p className="text-xs font-medium uppercase tracking-wider text-[#2E5E2E]">
-                      Recoverable Savings
-                    </p>
-                    <p className="mt-1 text-2xl font-semibold text-[#1E4620]">
-                      {formatINR(audit.total_estimated_savings)}
-                    </p>
-                    <p className="mt-0.5 text-xs text-[#3B6E3B]">On this single invoice</p>
-                  </div>
-                </section>
-
-                <div className="grid gap-6 lg:grid-cols-3">
-                  <section className="overflow-hidden rounded-2xl border border-[#E7DFD3] bg-[#FFFDF9] lg:col-span-2">
-                    <div className="border-b border-[#E7DFD3] px-5 py-4">
-                      <h3 className="text-base font-semibold">SKU & Unit Normalization Audit</h3>
+              {audit && (
+                <div className="space-y-6">
+                  <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                    <div className="rounded-xl border border-black/8 bg-white p-5">
+                      <p className="text-xs text-[#78716C]">Supplier</p>
+                      <p className="mt-1 text-base font-medium">{audit.vendor_name}</p>
+                      <p className="mt-1 font-mono text-xs tabular-nums text-[#78716C]">
+                        {audit.invoice_number || "Bill"} · {audit.invoice_date || "Recent"}
+                      </p>
                     </div>
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left text-sm">
-                        <thead className="bg-[#F5EFE6] text-xs uppercase tracking-wider text-[#5A4E45]">
-                          <tr>
-                            <th className="px-4 py-3">Item (Raw → Canonical)</th>
-                            <th className="px-4 py-3">Normalized Qty</th>
-                            <th className="px-4 py-3">Billed Rate</th>
-                            <th className="px-4 py-3">Benchmark</th>
-                            <th className="px-4 py-3">Status</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-[#EFE8DC]">
-                          {audit.items.map((item, idx) => (
-                            <tr
-                              key={`${item.raw_description}-${idx}`}
-                              className="hover:bg-[#FAF7F2]"
-                            >
-                              <td className="px-4 py-3">
-                                <div className="font-medium text-[#1F1A17]">
-                                  {item.canonical_name}
-                                </div>
-                                <div className="text-xs text-[#6E6259]">
-                                  {item.raw_description} ({item.raw_qty} {item.raw_unit})
-                                </div>
-                              </td>
-                              <td className="px-4 py-3 text-[#3D352E]">
-                                {item.normalized_base_qty} {item.base_unit}
-                              </td>
-                              <td className="px-4 py-3 font-medium">
-                                {formatINR(item.normalized_unit_price)}/{item.base_unit}
-                              </td>
-                              <td className="px-4 py-3 text-[#5A4E45]">
-                                {item.benchmark_unit_price
-                                  ? `${formatINR(item.benchmark_unit_price)}/${item.base_unit}`
-                                  : "—"}
-                              </td>
-                              <td className="px-4 py-3">
-                                {item.flag === "overcharged" && (
-                                  <span className="inline-flex rounded-full bg-red-100 px-2.5 py-0.5 text-xs font-medium text-red-800">
-                                    +{item.price_creep_pct}% Over
-                                  </span>
-                                )}
-                                {item.flag === "watch" && (
-                                  <span className="inline-flex rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-medium text-amber-800">
-                                    +{item.price_creep_pct}% Watch
-                                  </span>
-                                )}
-                                {item.flag === "ok" && (
-                                  <span className="inline-flex rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-medium text-emerald-800">
-                                    Fair Rate
-                                  </span>
-                                )}
-                              </td>
+
+                    <div className="rounded-xl border border-black/8 bg-white p-5">
+                      <p className="text-xs text-[#78716C]">Invoice total</p>
+                      <p className="mt-1 font-mono text-2xl font-medium tabular-nums">
+                        {formatINR(audit.total_amount)}
+                      </p>
+                      <p className="mt-1 text-xs text-[#78716C]">
+                        {audit.items.length} line items normalized
+                      </p>
+                    </div>
+
+                    <div className="rounded-xl border border-black/8 bg-white p-5">
+                      <p className="text-xs text-[#78716C]">Price-creep alerts</p>
+                      <p className="mt-1 font-mono text-2xl font-medium tabular-nums text-[#B83B24]">
+                        {audit.flagged_items_count} flagged
+                      </p>
+                      <p className="mt-1 text-xs text-[#78716C]">Above outlet benchmark</p>
+                    </div>
+
+                    <div className="rounded-xl border border-black/8 bg-white p-5">
+                      <p className="text-xs text-[#78716C]">Recoverable savings</p>
+                      <p className="mt-1 font-mono text-2xl font-medium tabular-nums text-[#15803D]">
+                        {formatINR(audit.total_estimated_savings)}
+                      </p>
+                      <p className="mt-1 text-xs text-[#78716C]">On this single invoice</p>
+                    </div>
+                  </section>
+
+                  <div className="grid gap-6 lg:grid-cols-3">
+                    <section className="overflow-hidden rounded-xl border border-black/8 bg-white lg:col-span-2">
+                      <div className="border-b border-black/8 px-5 py-4">
+                        <h3 className="text-sm font-medium">Normalized SKU ledger</h3>
+                      </div>
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left text-sm">
+                          <thead className="border-b border-black/8 bg-[#FAF9F6] text-xs font-medium text-[#57534E]">
+                            <tr>
+                              <th className="px-4 py-3">Item</th>
+                              <th className="px-4 py-3 text-right">Base qty</th>
+                              <th className="px-4 py-3 text-right">Billed rate</th>
+                              <th className="px-4 py-3 text-right">Benchmark</th>
+                              <th className="px-4 py-3 text-right">Variance</th>
                             </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </section>
-
-                  <section className="flex flex-col rounded-2xl border border-[#E7DFD3] bg-[#FFFDF9] p-5">
-                    <div className="flex items-center justify-between">
-                      <h3 className="text-base font-semibold">1-Tap Counter-Offer</h3>
-                      <div className="flex rounded-lg border border-[#E7DFD3] bg-[#F5EFE6] p-0.5 text-xs">
-                        <button
-                          type="button"
-                          onClick={() => switchChannel("whatsapp")}
-                          className={`rounded-md px-2.5 py-1 font-medium ${
-                            channel === "whatsapp" ? "bg-white shadow-xs" : "text-[#6E6259]"
-                          }`}
-                        >
-                          WhatsApp
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => switchChannel("email")}
-                          className={`rounded-md px-2.5 py-1 font-medium ${
-                            channel === "email" ? "bg-white shadow-xs" : "text-[#6E6259]"
-                          }`}
-                        >
-                          Email
-                        </button>
+                          </thead>
+                          <tbody className="divide-y divide-black/6">
+                            {audit.items.map((item, idx) => (
+                              <tr
+                                key={`${item.raw_description}-${idx}`}
+                                className={`transition-colors hover:bg-[#FAF9F6] ${
+                                  item.flag === "overcharged"
+                                    ? "border-l-2 border-l-[#B83B24]"
+                                    : ""
+                                }`}
+                              >
+                                <td className="px-4 py-3">
+                                  <div className="font-medium text-[#1C1917]">
+                                    {item.canonical_name}
+                                  </div>
+                                  <div className="text-xs text-[#78716C]">
+                                    {item.raw_description} ({item.raw_qty} {item.raw_unit})
+                                  </div>
+                                </td>
+                                <td className="px-4 py-3 text-right font-mono tabular-nums text-[#57534E]">
+                                  {item.normalized_base_qty} {item.base_unit}
+                                </td>
+                                <td className="px-4 py-3 text-right font-mono font-medium tabular-nums">
+                                  {formatINR(item.normalized_unit_price)}/{item.base_unit}
+                                </td>
+                                <td className="px-4 py-3 text-right font-mono tabular-nums text-[#57534E]">
+                                  {item.benchmark_unit_price
+                                    ? `${formatINR(item.benchmark_unit_price)}/${item.base_unit}`
+                                    : "—"}
+                                </td>
+                                <td className="px-4 py-3 text-right font-mono text-xs tabular-nums">
+                                  {item.flag === "overcharged" && (
+                                    <span className="inline-flex rounded-md bg-red-50 px-2 py-0.5 font-medium text-[#B83B24]">
+                                      +{item.price_creep_pct}%
+                                    </span>
+                                  )}
+                                  {item.flag === "watch" && (
+                                    <span className="inline-flex rounded-md bg-amber-50 px-2 py-0.5 font-medium text-[#B45309]">
+                                      +{item.price_creep_pct}%
+                                    </span>
+                                  )}
+                                  {item.flag === "ok" && (
+                                    <span className="inline-flex rounded-md bg-emerald-50 px-2 py-0.5 font-medium text-[#15803D]">
+                                      Fair
+                                    </span>
+                                  )}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
                       </div>
-                    </div>
+                    </section>
 
-                    <div className="mt-3 flex gap-2">
-                      {(["polite", "firm", "urgent"] as ToneType[]).map((t) => (
-                        <button
-                          key={t}
-                          type="button"
-                          onClick={() => switchTone(t)}
-                          className={`rounded-lg border px-2.5 py-1 text-xs font-medium capitalize transition ${
-                            tone === t
-                              ? "border-[#C84B31] bg-[#FDF1EE] text-[#C84B31]"
-                              : "border-[#E7DFD3] text-[#5A4E45] hover:bg-[#F5EFE6]"
-                          }`}
-                        >
-                          {t}
-                        </button>
-                      ))}
-                    </div>
-
-                    <textarea
-                      value={draftText}
-                      onChange={(e) => setDraftText(e.target.value)}
-                      rows={10}
-                      className="mt-3 w-full flex-1 rounded-xl border border-[#E7DFD3] bg-[#FAF7F2] p-3 text-sm leading-relaxed text-[#1F1A17] focus:border-[#C84B31] focus:outline-none"
-                    />
-
-                    <div className="mt-4 flex gap-2">
-                      <button
-                        type="button"
-                        onClick={copyDraft}
-                        className="flex-1 rounded-xl border border-[#D8CEC0] bg-white px-3 py-2 text-sm font-medium transition hover:bg-[#F5EFE6]"
-                      >
-                        {copied ? "Copied!" : "Copy Draft"}
-                      </button>
-                      {channel === "whatsapp" && (
-                        <a
-                          href={whatsappUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="flex-1 rounded-xl bg-[#25D366] px-3 py-2 text-center text-sm font-medium text-white transition hover:bg-[#1FB858]"
-                        >
-                          Open WhatsApp
-                        </a>
-                      )}
-                    </div>
-                  </section>
-                </div>
-              </div>
-            )}
-          </>
-        )}
-
-        {activeTab === "orders" && (
-          <div className="grid gap-6 lg:grid-cols-3">
-            <form
-              onSubmit={handleCreatePO}
-              className="space-y-4 rounded-2xl border border-[#E7DFD3] bg-[#FFFDF9] p-5"
-            >
-              <h2 className="text-base font-semibold">Create WhatsApp Purchase Order</h2>
-              <div>
-                <label className="block text-xs font-medium text-[#5A4E45]">Supplier</label>
-                <select
-                  value={poVendorId}
-                  onChange={(e) => setPoVendorId(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-[#D8CEC0] bg-white px-3 py-2 text-sm"
-                >
-                  {vendors.map((v) => (
-                    <option key={v.id} value={v.id}>
-                      {v.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-[#5A4E45]">Ingredient</label>
-                <input
-                  value={poItemName}
-                  onChange={(e) => setPoItemName(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-[#D8CEC0] bg-white px-3 py-2 text-sm"
-                />
-              </div>
-              <div className="grid grid-cols-3 gap-2">
-                <div>
-                  <label className="block text-xs font-medium text-[#5A4E45]">Qty</label>
-                  <input
-                    type="number"
-                    value={poQty}
-                    onChange={(e) => setPoQty(e.target.value)}
-                    className="mt-1 w-full rounded-xl border border-[#D8CEC0] bg-white px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#5A4E45]">Unit</label>
-                  <input
-                    value={poUnit}
-                    onChange={(e) => setPoUnit(e.target.value)}
-                    className="mt-1 w-full rounded-xl border border-[#D8CEC0] bg-white px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#5A4E45]">Target ₹</label>
-                  <input
-                    type="number"
-                    value={poPrice}
-                    onChange={(e) => setPoPrice(e.target.value)}
-                    className="mt-1 w-full rounded-xl border border-[#D8CEC0] bg-white px-3 py-2 text-sm"
-                  />
-                </div>
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-[#5A4E45]">Delivery Note</label>
-                <input
-                  value={poNote}
-                  onChange={(e) => setPoNote(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-[#D8CEC0] bg-white px-3 py-2 text-sm"
-                />
-              </div>
-              <button
-                type="submit"
-                className="w-full rounded-xl bg-[#C84B31] px-4 py-2.5 text-sm font-medium text-white hover:bg-[#AE3E26]"
-              >
-                Generate PO Draft
-              </button>
-            </form>
-
-            <section className="space-y-4 lg:col-span-2">
-              <h2 className="text-base font-semibold">Active Purchase Orders ({orders.length})</h2>
-              {orders.length === 0 ? (
-                <div className="rounded-2xl border border-dashed border-[#D8CEC0] bg-[#FFFDF9] p-8 text-center text-sm text-[#6E6259]">
-                  No purchase orders yet. Create one on the left to generate a WhatsApp dispatch.
-                </div>
-              ) : (
-                orders.map((po) => (
-                  <div
-                    key={po.id}
-                    className="space-y-3 rounded-2xl border border-[#E7DFD3] bg-[#FFFDF9] p-5"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <p className="font-semibold">{po.vendor_name}</p>
-                        <p className="text-xs text-[#6E6259]">
-                          Est. Total: {formatINR(po.total_estimated)} · Status:{" "}
-                          <span className="font-medium uppercase">{po.status}</span>
-                        </p>
+                    <section className="flex flex-col rounded-xl border border-black/8 bg-white p-5">
+                      <div className="flex items-center justify-between">
+                        <h3 className="text-sm font-medium">Counter-offer draft</h3>
+                        <div className="flex rounded-lg border border-black/8 bg-[#FAF9F6] p-0.5 text-xs">
+                          <button
+                            type="button"
+                            onClick={() => switchChannel("whatsapp")}
+                            className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
+                              channel === "whatsapp"
+                                ? "bg-white text-[#1C1917] shadow-xs"
+                                : "text-[#78716C]"
+                            }`}
+                          >
+                            WhatsApp
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => switchChannel("email")}
+                            className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
+                              channel === "email"
+                                ? "bg-white text-[#1C1917] shadow-xs"
+                                : "text-[#78716C]"
+                            }`}
+                          >
+                            Email
+                          </button>
+                        </div>
                       </div>
-                      <div className="flex flex-wrap gap-2">
-                        {po.status === "draft" && (
+
+                      <div className="mt-3 flex gap-2">
+                        {(["polite", "firm", "urgent"] as ToneType[]).map((t) => (
                           <button
+                            key={t}
                             type="button"
-                            onClick={() => updatePOStatus(po.id, "sent")}
-                            className="rounded-lg border border-[#D8CEC0] px-3 py-1 text-xs font-medium hover:bg-[#F5EFE6]"
+                            onClick={() => switchTone(t)}
+                            className={`rounded-lg border px-2.5 py-1 text-xs font-medium capitalize transition-colors ${
+                              tone === t
+                                ? "border-[#B83B24] bg-[#FDF2F0] text-[#B83B24]"
+                                : "border-black/8 text-[#57534E] hover:bg-[#FAF9F6]"
+                            }`}
                           >
-                            Mark Sent
+                            {t}
                           </button>
-                        )}
-                        {po.status === "sent" && (
-                          <button
-                            type="button"
-                            onClick={() => updatePOStatus(po.id, "confirmed")}
-                            className="rounded-lg border border-[#D8CEC0] px-3 py-1 text-xs font-medium hover:bg-[#F5EFE6]"
-                          >
-                            Mark Confirmed
-                          </button>
-                        )}
-                        {po.status === "confirmed" && (
-                          <button
-                            type="button"
-                            onClick={() => updatePOStatus(po.id, "received")}
-                            className="rounded-lg border border-[#D4E4D4] bg-[#F2F8F2] px-3 py-1 text-xs font-medium text-[#1E4620]"
-                          >
-                            Mark Received
-                          </button>
-                        )}
-                        {po.dispatch_message && (
+                        ))}
+                      </div>
+
+                      <textarea
+                        value={draftText}
+                        onChange={(e) => setDraftText(e.target.value)}
+                        rows={10}
+                        className="mt-3 w-full flex-1 rounded-lg border border-black/10 bg-[#FAF9F6] p-3 text-sm leading-relaxed text-[#1C1917] focus:border-[#B83B24] focus:outline-none"
+                      />
+
+                      <div className="mt-4 flex gap-2">
+                        <button
+                          type="button"
+                          onClick={copyDraft}
+                          className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-black/10 bg-white px-3 py-2 text-sm font-medium transition-colors hover:bg-[#FAF9F6]"
+                        >
+                          {copied ? (
+                            <Check className="h-4 w-4 text-[#15803D]" strokeWidth={1.5} />
+                          ) : (
+                            <Copy className="h-4 w-4 text-[#78716C]" strokeWidth={1.5} />
+                          )}
+                          <span>{copied ? "Copied" : "Copy draft"}</span>
+                        </button>
+                        {channel === "whatsapp" && (
                           <a
-                            href={`https://wa.me/${(po.vendor_whatsapp || "").replace(
-                              /\D/g,
-                              ""
-                            )}?text=${encodeURIComponent(po.dispatch_message)}`}
+                            href={whatsappUrl}
                             target="_blank"
                             rel="noreferrer"
-                            className="rounded-lg bg-[#25D366] px-3 py-1 text-xs font-medium text-white"
+                            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#1C1917] px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-[#332E2A]"
                           >
-                            Send on WhatsApp
+                            <MessageSquare className="h-4 w-4" strokeWidth={1.5} />
+                            <span>Open WhatsApp</span>
                           </a>
                         )}
                       </div>
-                    </div>
-                    {po.dispatch_message && (
-                      <pre className="whitespace-pre-wrap rounded-xl bg-[#FAF7F2] p-3 font-sans text-xs text-[#3D352E]">
-                        {po.dispatch_message}
-                      </pre>
-                    )}
-                  </div>
-                ))
-              )}
-            </section>
-          </div>
-        )}
-
-        {activeTab === "vendors" && (
-          <div className="grid gap-6 lg:grid-cols-3">
-            <form
-              onSubmit={handleCreateVendor}
-              className="space-y-4 rounded-2xl border border-[#E7DFD3] bg-[#FFFDF9] p-5"
-            >
-              <h2 className="text-base font-semibold">Add Approved Supplier</h2>
-              <div>
-                <label className="block text-xs font-medium text-[#5A4E45]">Business Name</label>
-                <input
-                  value={vendorNameInput}
-                  onChange={(e) => setVendorNameInput(e.target.value)}
-                  placeholder="e.g. Sharma Packaging Works"
-                  className="mt-1 w-full rounded-xl border border-[#D8CEC0] bg-white px-3 py-2 text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-[#5A4E45]">WhatsApp Number</label>
-                <input
-                  value={vendorWaInput}
-                  onChange={(e) => setVendorWaInput(e.target.value)}
-                  placeholder="+91 98..."
-                  className="mt-1 w-full rounded-xl border border-[#D8CEC0] bg-white px-3 py-2 text-sm"
-                />
-              </div>
-              <button
-                type="submit"
-                className="w-full rounded-xl bg-[#C84B31] px-4 py-2.5 text-sm font-medium text-white hover:bg-[#AE3E26]"
-              >
-                Save Supplier
-              </button>
-            </form>
-
-            <section className="overflow-hidden rounded-2xl border border-[#E7DFD3] bg-[#FFFDF9] lg:col-span-2">
-              <div className="border-b border-[#E7DFD3] px-5 py-4">
-                <h2 className="text-base font-semibold">Supplier Scorecard</h2>
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-sm">
-                  <thead className="bg-[#F5EFE6] text-xs uppercase tracking-wider text-[#5A4E45]">
-                    <tr>
-                      <th className="px-4 py-3">Supplier</th>
-                      <th className="px-4 py-3">Reliability</th>
-                      <th className="px-4 py-3">Price Variance</th>
-                      <th className="px-4 py-3">Credit Terms</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#EFE8DC]">
-                    {vendors.map((v) => (
-                      <tr key={v.id} className="hover:bg-[#FAF7F2]">
-                        <td className="px-4 py-3">
-                          <div className="font-medium">{v.name}</div>
-                          <div className="text-xs text-[#6E6259]">
-                            {v.whatsapp_number || v.phone || "No phone"} ·{" "}
-                            {v.gstin ? `GSTIN ${v.gstin}` : "Unregistered"}
-                          </div>
-                        </td>
-                        <td className="px-4 py-3 font-medium">
-                          {v.reliability_score.toFixed(1)} / 5.0
-                        </td>
-                        <td className="px-4 py-3">
-                          <span
-                            className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium ${
-                              v.avg_price_variance_pct > 5
-                                ? "bg-red-100 text-red-800"
-                                : "bg-emerald-100 text-emerald-800"
-                            }`}
-                          >
-                            +{v.avg_price_variance_pct.toFixed(1)}%
-                          </span>
-                        </td>
-                        <td className="px-4 py-3 text-[#5A4E45]">
-                          {v.payment_terms_days > 0 ? `${v.payment_terms_days} days` : "COD"}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </section>
-          </div>
-        )}
-
-        {activeTab === "matching" && (
-          <div className="space-y-6">
-            <section className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#E7DFD3] bg-[#FFFDF9] p-6">
-              <div>
-                <h2 className="text-xl font-semibold">3-Way PO-to-Invoice Matching</h2>
-                <p className="mt-1 text-sm text-[#5A4E45]">
-                  Catch short-shipments and rate mismatches by comparing Purchase Order ↔ Kitchen
-                  Received Qty ↔ Vendor Bill before paying.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={runSampleThreeWayMatch}
-                className="rounded-xl bg-[#C84B31] px-4 py-2.5 text-sm font-medium text-white hover:bg-[#AE3E26]"
-              >
-                Run Sample 3-Way Match
-              </button>
-            </section>
-
-            {matchResult && (
-              <div className="space-y-4">
-                <div className="grid gap-4 sm:grid-cols-3">
-                  <div className="rounded-xl border border-[#E7DFD3] bg-[#FFFDF9] p-4">
-                    <p className="text-xs uppercase text-[#6E6259]">Invoiced Total</p>
-                    <p className="mt-1 text-2xl font-semibold">
-                      {formatINR(matchResult.total_invoiced_amount)}
-                    </p>
-                  </div>
-                  <div className="rounded-xl border border-[#D4E4D4] bg-[#F2F8F2] p-4">
-                    <p className="text-xs uppercase text-[#2E5E2E]">Recommended Payable</p>
-                    <p className="mt-1 text-2xl font-semibold text-[#1E4620]">
-                      {formatINR(matchResult.payable_recommended)}
-                    </p>
-                  </div>
-                  <div className="rounded-xl border border-red-200 bg-red-50 p-4">
-                    <p className="text-xs uppercase text-red-700">Disputed Overcharge</p>
-                    <p className="mt-1 text-2xl font-semibold text-red-800">
-                      {formatINR(matchResult.total_disputed_amount)}
-                    </p>
+                    </section>
                   </div>
                 </div>
+              )}
+            </div>
+          )}
 
-                <div className="overflow-hidden rounded-2xl border border-[#E7DFD3] bg-[#FFFDF9]">
+          {activeTab === "orders" && (
+            <div className="grid gap-6 lg:grid-cols-3">
+              <form
+                onSubmit={handleCreatePO}
+                className="space-y-4 rounded-xl border border-black/8 bg-white p-5"
+              >
+                <h2 className="text-sm font-medium">New purchase order</h2>
+                <div>
+                  <label className="block text-xs text-[#57534E]">Supplier</label>
+                  <select
+                    value={poVendorId}
+                    onChange={(e) => setPoVendorId(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-black/10 bg-[#FAF9F6] px-3 py-2 text-sm"
+                  >
+                    {vendors.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs text-[#57534E]">Ingredient</label>
+                  <input
+                    value={poItemName}
+                    onChange={(e) => setPoItemName(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-black/10 bg-[#FAF9F6] px-3 py-2 text-sm"
+                  />
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="block text-xs text-[#57534E]">Qty</label>
+                    <input
+                      type="number"
+                      value={poQty}
+                      onChange={(e) => setPoQty(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-black/10 bg-[#FAF9F6] px-3 py-2 font-mono text-sm tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-[#57534E]">Unit</label>
+                    <input
+                      value={poUnit}
+                      onChange={(e) => setPoUnit(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-black/10 bg-[#FAF9F6] px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-[#57534E]">Target ₹</label>
+                    <input
+                      type="number"
+                      value={poPrice}
+                      onChange={(e) => setPoPrice(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-black/10 bg-[#FAF9F6] px-3 py-2 font-mono text-sm tabular-nums"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs text-[#57534E]">Delivery note</label>
+                  <input
+                    value={poNote}
+                    onChange={(e) => setPoNote(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-black/10 bg-[#FAF9F6] px-3 py-2 text-sm"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="w-full rounded-lg bg-[#B83B24] px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-[#9E311D]"
+                >
+                  Create PO draft
+                </button>
+              </form>
+
+              <section className="space-y-4 lg:col-span-2">
+                <h2 className="text-sm font-medium">Active orders ({orders.length})</h2>
+                {orders.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-black/12 bg-white p-8 text-center text-sm text-[#78716C]">
+                    No purchase orders yet. Create one to generate a WhatsApp dispatch
+                  </div>
+                ) : (
+                  orders.map((po) => (
+                    <div
+                      key={po.id}
+                      className="space-y-3 rounded-xl border border-black/8 bg-white p-5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <p className="font-medium">{po.vendor_name}</p>
+                          <p className="font-mono text-xs tabular-nums text-[#78716C]">
+                            {formatINR(po.total_estimated)} · {po.status}
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          {po.status === "draft" && (
+                            <button
+                              type="button"
+                              onClick={() => updatePOStatus(po.id, "sent")}
+                              className="rounded-lg border border-black/10 px-3 py-1 text-xs font-medium hover:bg-[#FAF9F6]"
+                            >
+                              Mark sent
+                            </button>
+                          )}
+                          {po.status === "sent" && (
+                            <button
+                              type="button"
+                              onClick={() => updatePOStatus(po.id, "confirmed")}
+                              className="rounded-lg border border-black/10 px-3 py-1 text-xs font-medium hover:bg-[#FAF9F6]"
+                            >
+                              Mark confirmed
+                            </button>
+                          )}
+                          {po.status === "confirmed" && (
+                            <button
+                              type="button"
+                              onClick={() => updatePOStatus(po.id, "received")}
+                              className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-medium text-[#15803D]"
+                            >
+                              Mark received
+                            </button>
+                          )}
+                          {po.dispatch_message && (
+                            <a
+                              href={`https://wa.me/${(po.vendor_whatsapp || "").replace(
+                                /\D/g,
+                                ""
+                              )}?text=${encodeURIComponent(po.dispatch_message)}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 rounded-lg bg-[#1C1917] px-3 py-1 text-xs font-medium text-white"
+                            >
+                              <Send className="h-3 w-3" strokeWidth={1.5} />
+                              <span>WhatsApp</span>
+                            </a>
+                          )}
+                        </div>
+                      </div>
+                      {po.dispatch_message && (
+                        <pre className="whitespace-pre-wrap rounded-lg bg-[#FAF9F6] p-3 font-sans text-xs text-[#57534E]">
+                          {po.dispatch_message}
+                        </pre>
+                      )}
+                    </div>
+                  ))
+                )}
+              </section>
+            </div>
+          )}
+
+          {activeTab === "vendors" && (
+            <div className="grid gap-6 lg:grid-cols-3">
+              <form
+                onSubmit={handleCreateVendor}
+                className="space-y-4 rounded-xl border border-black/8 bg-white p-5"
+              >
+                <h2 className="text-sm font-medium">Add approved supplier</h2>
+                <div>
+                  <label className="block text-xs text-[#57534E]">Business name</label>
+                  <input
+                    value={vendorNameInput}
+                    onChange={(e) => setVendorNameInput(e.target.value)}
+                    placeholder="Sharma Packaging Works"
+                    className="mt-1 w-full rounded-lg border border-black/10 bg-[#FAF9F6] px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-[#57534E]">WhatsApp number</label>
+                  <input
+                    value={vendorWaInput}
+                    onChange={(e) => setVendorWaInput(e.target.value)}
+                    placeholder="+91 98765 43210"
+                    className="mt-1 w-full rounded-lg border border-black/10 bg-[#FAF9F6] px-3 py-2 text-sm"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="w-full rounded-lg bg-[#B83B24] px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-[#9E311D]"
+                >
+                  Save supplier
+                </button>
+              </form>
+
+              <section className="overflow-hidden rounded-xl border border-black/8 bg-white lg:col-span-2">
+                <div className="border-b border-black/8 px-5 py-4">
+                  <h2 className="text-sm font-medium">Supplier scorecard</h2>
+                </div>
+                <div className="overflow-x-auto">
                   <table className="w-full text-left text-sm">
-                    <thead className="bg-[#F5EFE6] text-xs uppercase text-[#5A4E45]">
+                    <thead className="border-b border-black/8 bg-[#FAF9F6] text-xs font-medium text-[#57534E]">
                       <tr>
-                        <th className="px-4 py-3">Ingredient</th>
-                        <th className="px-4 py-3">PO / Received</th>
-                        <th className="px-4 py-3">Invoiced</th>
-                        <th className="px-4 py-3">Overcharge</th>
-                        <th className="px-4 py-3">Status</th>
+                        <th className="px-4 py-3">Supplier</th>
+                        <th className="px-4 py-3 text-right">Reliability</th>
+                        <th className="px-4 py-3 text-right">Price variance</th>
+                        <th className="px-4 py-3 text-right">Credit terms</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-[#EFE8DC]">
-                      {matchResult.lines.map((l) => (
-                        <tr key={l.ingredient_name}>
+                    <tbody className="divide-y divide-black/6">
+                      {vendors.map((v) => (
+                        <tr key={v.id} className="hover:bg-[#FAF9F6]">
                           <td className="px-4 py-3">
-                            <div className="font-medium">{l.ingredient_name}</div>
-                            <div className="text-xs text-[#6E6259]">{l.note}</div>
+                            <div className="font-medium">{v.name}</div>
+                            <div className="font-mono text-xs text-[#78716C]">
+                              {v.whatsapp_number || v.phone || "No phone"} ·{" "}
+                              {v.gstin ? `GSTIN ${v.gstin}` : "Unregistered"}
+                            </div>
                           </td>
-                          <td className="px-4 py-3">
-                            {formatINR(l.po_amount)} / {formatINR(l.received_amount)}
+                          <td className="px-4 py-3 text-right font-mono tabular-nums">
+                            {v.reliability_score.toFixed(1)} / 5.0
                           </td>
-                          <td className="px-4 py-3">{formatINR(l.invoiced_amount)}</td>
-                          <td className="px-4 py-3 font-medium text-[#C84B31]">
-                            {formatINR(l.overcharge_amount)}
-                          </td>
-                          <td className="px-4 py-3">
+                          <td className="px-4 py-3 text-right font-mono text-xs tabular-nums">
                             <span
-                              className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium capitalize ${
-                                l.status === "matched"
-                                  ? "bg-emerald-100 text-emerald-800"
-                                  : "bg-red-100 text-red-800"
+                              className={`inline-flex rounded-md px-2 py-0.5 font-medium ${
+                                v.avg_price_variance_pct > 5
+                                  ? "bg-red-50 text-[#B83B24]"
+                                  : "bg-emerald-50 text-[#15803D]"
                               }`}
                             >
-                              {l.status.replace("_", " ")}
+                              +{v.avg_price_variance_pct.toFixed(1)}%
                             </span>
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono text-xs tabular-nums text-[#57534E]">
+                            {v.payment_terms_days > 0 ? `${v.payment_terms_days} days` : "COD"}
                           </td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 </div>
-              </div>
-            )}
-          </div>
-        )}
-
-        {activeTab === "recipes" && (
-          <div className="space-y-6">
-            <div>
-              <h2 className="text-xl font-semibold">Dynamic Recipe Costing</h2>
-              <p className="mt-1 text-sm text-[#5A4E45]">
-                Dish food-cost % updates automatically as ingredient benchmark & invoice prices
-                move.
-              </p>
+              </section>
             </div>
+          )}
+
+          {activeTab === "matching" && (
+            <div className="space-y-6">
+              <section className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-black/8 bg-white p-6">
+                <div>
+                  <h2 className="text-base font-medium">3-way PO-to-invoice matching</h2>
+                  <p className="mt-1 text-sm text-[#57534E]">
+                    Verify purchase order, kitchen received weight, and vendor bill before payment
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={runSampleThreeWayMatch}
+                  className="rounded-lg bg-[#B83B24] px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-[#9E311D]"
+                >
+                  Run sample 3-way match
+                </button>
+              </section>
+
+              {matchResult && (
+                <div className="space-y-4">
+                  <div className="grid gap-4 sm:grid-cols-3">
+                    <div className="rounded-xl border border-black/8 bg-white p-5">
+                      <p className="text-xs text-[#78716C]">Invoiced total</p>
+                      <p className="mt-1 font-mono text-2xl font-medium tabular-nums">
+                        {formatINR(matchResult.total_invoiced_amount)}
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-black/8 bg-white p-5">
+                      <p className="text-xs text-[#78716C]">Recommended payable</p>
+                      <p className="mt-1 font-mono text-2xl font-medium tabular-nums text-[#15803D]">
+                        {formatINR(matchResult.payable_recommended)}
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-black/8 bg-white p-5">
+                      <p className="text-xs text-[#78716C]">Disputed overcharge</p>
+                      <p className="mt-1 font-mono text-2xl font-medium tabular-nums text-[#B83B24]">
+                        {formatINR(matchResult.total_disputed_amount)}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="overflow-hidden rounded-xl border border-black/8 bg-white">
+                    <table className="w-full text-left text-sm">
+                      <thead className="border-b border-black/8 bg-[#FAF9F6] text-xs font-medium text-[#57534E]">
+                        <tr>
+                          <th className="px-4 py-3">Ingredient</th>
+                          <th className="px-4 py-3 text-right">PO / Received</th>
+                          <th className="px-4 py-3 text-right">Invoiced</th>
+                          <th className="px-4 py-3 text-right">Overcharge</th>
+                          <th className="px-4 py-3 text-right">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-black/6">
+                        {matchResult.lines.map((l) => (
+                          <tr
+                            key={l.ingredient_name}
+                            className={
+                              l.status !== "matched" ? "border-l-2 border-l-[#B83B24]" : ""
+                            }
+                          >
+                            <td className="px-4 py-3">
+                              <div className="font-medium">{l.ingredient_name}</div>
+                              <div className="text-xs text-[#78716C]">{l.note}</div>
+                            </td>
+                            <td className="px-4 py-3 text-right font-mono tabular-nums">
+                              {formatINR(l.po_amount)} / {formatINR(l.received_amount)}
+                            </td>
+                            <td className="px-4 py-3 text-right font-mono tabular-nums">
+                              {formatINR(l.invoiced_amount)}
+                            </td>
+                            <td className="px-4 py-3 text-right font-mono font-medium tabular-nums text-[#B83B24]">
+                              {formatINR(l.overcharge_amount)}
+                            </td>
+                            <td className="px-4 py-3 text-right text-xs">
+                              <span
+                                className={`inline-flex rounded-md px-2 py-0.5 font-medium capitalize ${
+                                  l.status === "matched"
+                                    ? "bg-emerald-50 text-[#15803D]"
+                                    : "bg-red-50 text-[#B83B24]"
+                                }`}
+                              >
+                                {l.status.replace("_", " ")}
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeTab === "recipes" && (
             <div className="grid gap-6 md:grid-cols-2">
               {recipes.map((r) => (
                 <div
                   key={r.id}
-                  className="space-y-4 rounded-2xl border border-[#E7DFD3] bg-[#FFFDF9] p-5"
+                  className="space-y-4 rounded-xl border border-black/8 bg-white p-5"
                 >
                   <div className="flex items-start justify-between">
                     <div>
-                      <h3 className="text-lg font-semibold">{r.dish_name}</h3>
-                      <p className="text-xs uppercase text-[#6E6259]">
-                        {r.category} · Menu Price {formatINR(r.selling_price)}
+                      <h3 className="text-base font-medium">{r.dish_name}</h3>
+                      <p className="mt-0.5 font-mono text-xs tabular-nums text-[#78716C]">
+                        {r.category} · Menu {formatINR(r.selling_price)}
                       </p>
                     </div>
                     <span
-                      className={`rounded-full px-3 py-1 text-xs font-semibold ${
+                      className={`rounded-md px-2.5 py-1 font-mono text-xs font-medium tabular-nums ${
                         r.margin_alert
-                          ? "bg-red-100 text-red-800"
-                          : "bg-emerald-100 text-emerald-800"
+                          ? "bg-red-50 text-[#B83B24]"
+                          : "bg-emerald-50 text-[#15803D]"
                       }`}
                     >
-                      {r.actual_food_cost_pct}% Food Cost (Target {r.target_food_cost_pct}%)
+                      {r.actual_food_cost_pct}% vs {r.target_food_cost_pct}% target
                     </span>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-3 rounded-xl bg-[#FAF7F2] p-3 text-sm">
+                  <div className="grid grid-cols-2 gap-3 rounded-lg bg-[#FAF9F6] p-3 text-sm">
                     <div>
-                      <p className="text-xs text-[#6E6259]">Ingredient Cost</p>
-                      <p className="font-semibold">{formatINR(r.total_ingredient_cost)}</p>
+                      <p className="text-xs text-[#78716C]">Ingredient cost</p>
+                      <p className="font-mono font-medium tabular-nums">
+                        {formatINR(r.total_ingredient_cost)}
+                      </p>
                     </div>
                     <div>
-                      <p className="text-xs text-[#6E6259]">Gross Margin</p>
-                      <p className="font-semibold text-[#1E4620]">
+                      <p className="text-xs text-[#78716C]">Gross margin</p>
+                      <p className="font-mono font-medium tabular-nums text-[#15803D]">
                         {formatINR(r.gross_margin_inr)}
                       </p>
                     </div>
                   </div>
 
-                  <ul className="divide-y divide-[#EFE8DC] text-xs">
+                  <ul className="divide-y divide-black/6 text-xs">
                     {r.ingredients.map((ing) => (
                       <li
                         key={ing.ingredient_name}
                         className="flex items-center justify-between py-2"
                       >
-                        <span>
+                        <span className="text-[#57534E]">
                           {ing.ingredient_name} ({ing.qty_per_dish} {ing.unit})
                         </span>
-                        <span className="font-medium">{formatINR(ing.line_cost)}</span>
+                        <span className="font-mono font-medium tabular-nums">
+                          {formatINR(ing.line_cost)}
+                        </span>
                       </li>
                     ))}
                   </ul>
                 </div>
               ))}
             </div>
-          </div>
-        )}
+          )}
 
-        {activeTab === "gpo" && (
-          <div className="space-y-6">
-            <div>
-              <h2 className="text-xl font-semibold">Neighborhood Group Purchasing (GPO)</h2>
-              <p className="mt-1 text-sm text-[#5A4E45]">
-                Pool staple orders with nearby cafés and kitchens to unlock distributor bulk
-                discounts.
-              </p>
-            </div>
+          {activeTab === "gpo" && (
             <div className="grid gap-6 md:grid-cols-3">
               {gpoPools.map((pool) => {
                 const pct = Math.min(
@@ -1085,38 +1355,36 @@ export default function Home() {
                 return (
                   <div
                     key={pool.id}
-                    className="flex flex-col justify-between space-y-4 rounded-2xl border border-[#E7DFD3] bg-[#FFFDF9] p-5"
+                    className="flex flex-col justify-between space-y-4 rounded-xl border border-black/8 bg-white p-5"
                   >
                     <div className="space-y-2">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-medium text-[#6E6259]">
-                          {pool.neighborhood}
-                        </span>
-                        <span className="rounded-full bg-[#F2F8F2] px-2.5 py-0.5 text-xs font-semibold text-[#1E4620]">
-                          -{pool.discount_pct}% Bulk
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-[#78716C]">{pool.neighborhood}</span>
+                        <span className="rounded-md bg-emerald-50 px-2 py-0.5 font-mono font-medium tabular-nums text-[#15803D]">
+                          -{pool.discount_pct}%
                         </span>
                       </div>
-                      <h3 className="text-lg font-semibold">{pool.ingredient_name}</h3>
-                      <div className="flex items-baseline gap-2">
-                        <span className="text-xl font-bold text-[#C84B31]">
+                      <h3 className="text-base font-medium">{pool.ingredient_name}</h3>
+                      <div className="flex items-baseline gap-2 font-mono tabular-nums">
+                        <span className="text-xl font-medium text-[#B83B24]">
                           {formatINR(pool.pooled_unit_price)}/{pool.unit}
                         </span>
-                        <span className="text-xs text-[#6E6259] line-through">
+                        <span className="text-xs text-[#78716C] line-through">
                           {formatINR(pool.market_unit_price)}/{pool.unit}
                         </span>
                       </div>
                     </div>
 
                     <div className="space-y-1.5">
-                      <div className="flex justify-between text-xs text-[#5A4E45]">
+                      <div className="flex justify-between font-mono text-xs tabular-nums text-[#57534E]">
                         <span>
                           {pool.committed_qty} / {pool.target_bulk_qty} {pool.unit}
                         </span>
                         <span>{pool.participating_outlets} outlets</span>
                       </div>
-                      <div className="h-2 overflow-hidden rounded-full bg-[#EFE8DC]">
+                      <div className="h-1.5 overflow-hidden rounded-full bg-black/8">
                         <div
-                          className="h-full rounded-full bg-[#C84B31]"
+                          className="h-full rounded-full bg-[#B83B24]"
                           style={{ width: `${pct}%` }}
                         />
                       </div>
@@ -1130,18 +1398,18 @@ export default function Home() {
                           onChange={(e) =>
                             setGpoJoinQty((prev) => ({ ...prev, [pool.id]: e.target.value }))
                           }
-                          className="w-20 rounded-xl border border-[#D8CEC0] px-2.5 py-1.5 text-sm"
+                          className="w-20 rounded-lg border border-black/10 bg-[#FAF9F6] px-2.5 py-1.5 font-mono text-sm tabular-nums"
                         />
                         <button
                           type="button"
                           onClick={() => handleJoinGpo(pool.id)}
-                          className="flex-1 rounded-xl bg-[#C84B31] px-3 py-1.5 text-sm font-medium text-white hover:bg-[#AE3E26]"
+                          className="flex-1 rounded-lg bg-[#B83B24] px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-[#9E311D]"
                         >
                           Commit {pool.unit}
                         </button>
                       </div>
                     ) : (
-                      <div className="rounded-xl bg-[#F5EFE6] py-2 text-center text-xs font-semibold uppercase text-[#5A4E45]">
+                      <div className="rounded-lg bg-[#FAF9F6] py-2 text-center text-xs font-medium capitalize text-[#78716C]">
                         Pool {pool.status}
                       </div>
                     )}
@@ -1149,9 +1417,211 @@ export default function Home() {
                 );
               })}
             </div>
-          </div>
-        )}
-      </main>
+          )}
+
+          {activeTab === "expiry" && (
+            <div className="grid gap-6 lg:grid-cols-3">
+              <form
+                onSubmit={handleAddBatch}
+                className="space-y-4 rounded-xl border border-black/8 bg-white p-5"
+              >
+                <h2 className="text-sm font-medium">Log perishable stock batch</h2>
+                <div>
+                  <label className="block text-xs text-[#57534E]">Ingredient</label>
+                  <input
+                    value={batchIng}
+                    onChange={(e) => setBatchIng(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-black/10 bg-[#FAF9F6] px-3 py-2 text-sm"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-xs text-[#57534E]">Qty (kg)</label>
+                    <input
+                      type="number"
+                      value={batchQty}
+                      onChange={(e) => setBatchQty(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-black/10 bg-[#FAF9F6] px-3 py-2 font-mono text-sm tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-[#57534E]">Days left</label>
+                    <input
+                      type="number"
+                      value={batchDays}
+                      onChange={(e) => setBatchDays(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-black/10 bg-[#FAF9F6] px-3 py-2 font-mono text-sm tabular-nums"
+                    />
+                  </div>
+                </div>
+                <button
+                  type="submit"
+                  className="w-full rounded-lg bg-[#B83B24] px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-[#9E311D]"
+                >
+                  Add batch
+                </button>
+              </form>
+
+              <section className="overflow-hidden rounded-xl border border-black/8 bg-white lg:col-span-2">
+                <div className="border-b border-black/8 px-5 py-4">
+                  <h2 className="text-sm font-medium">Shelf-life & expiry queue</h2>
+                </div>
+                <div className="divide-y divide-black/6">
+                  {expiryAlerts.map((a) => (
+                    <div
+                      key={a.id}
+                      className={`flex flex-wrap items-center justify-between gap-4 px-5 py-4 ${
+                        a.severity === "critical" ? "border-l-2 border-l-[#B83B24]" : ""
+                      }`}
+                    >
+                      <div className="space-y-0.5">
+                        <div className="flex items-center gap-2">
+                          <span className="font-medium">{a.ingredient_name}</span>
+                          <span className="font-mono text-xs tabular-nums text-[#78716C]">
+                            {a.qty_remaining} {a.unit}
+                          </span>
+                        </div>
+                        <p className="text-xs text-[#57534E]">{a.recommendation}</p>
+                      </div>
+                      <span
+                        className={`rounded-md px-2.5 py-1 font-mono text-xs font-medium tabular-nums ${
+                          a.severity === "critical"
+                            ? "bg-red-50 text-[#B83B24]"
+                            : a.severity === "use_soon"
+                              ? "bg-amber-50 text-[#B45309]"
+                              : "bg-emerald-50 text-[#15803D]"
+                        }`}
+                      >
+                        {a.days_until_expiry}d left
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            </div>
+          )}
+
+          {activeTab === "waste" && (
+            <div className="grid gap-6 lg:grid-cols-3">
+              <form
+                onSubmit={handleLogWaste}
+                className="space-y-4 rounded-xl border border-black/8 bg-white p-5"
+              >
+                <h2 className="text-sm font-medium">Log kitchen waste</h2>
+                <div>
+                  <label className="block text-xs text-[#57534E]">Ingredient</label>
+                  <input
+                    value={wasteIng}
+                    onChange={(e) => setWasteIng(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-black/10 bg-[#FAF9F6] px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-[#57534E]">Wasted qty (kg)</label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    value={wasteQty}
+                    onChange={(e) => setWasteQty(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-black/10 bg-[#FAF9F6] px-3 py-2 font-mono text-sm tabular-nums"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="w-full rounded-lg bg-[#B83B24] px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-[#9E311D]"
+                >
+                  Log waste
+                </button>
+              </form>
+
+              <section className="overflow-hidden rounded-xl border border-black/8 bg-white lg:col-span-2">
+                <div className="border-b border-black/8 px-5 py-4">
+                  <h2 className="text-sm font-medium">30-day waste-to-order correlation</h2>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-sm">
+                    <thead className="border-b border-black/8 bg-[#FAF9F6] text-xs font-medium text-[#57534E]">
+                      <tr>
+                        <th className="px-4 py-3">Ingredient</th>
+                        <th className="px-4 py-3 text-right">Bought / Wasted</th>
+                        <th className="px-4 py-3 text-right">Waste %</th>
+                        <th className="px-4 py-3 text-right">Est. loss</th>
+                        <th className="px-4 py-3 text-right">Suggested PO cut</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-black/6">
+                      {wasteItems.map((w) => (
+                        <tr key={w.ingredient_name}>
+                          <td className="px-4 py-3 font-medium">{w.ingredient_name}</td>
+                          <td className="px-4 py-3 text-right font-mono tabular-nums text-[#57534E]">
+                            {w.purchased_qty_30d} / {w.wasted_qty_30d} {w.unit}
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono tabular-nums">
+                            {w.waste_pct}%
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono font-medium tabular-nums text-[#B83B24]">
+                            {formatINR(w.estimated_loss_inr)}
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono text-xs tabular-nums">
+                            {w.recommended_order_cut_pct > 0
+                              ? `-${w.recommended_order_cut_pct}% next PO`
+                              : "Optimal"}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            </div>
+          )}
+
+          {activeTab === "forecast" && (
+            <div className="grid gap-6 md:grid-cols-3">
+              {forecasts.map((f) => (
+                <div
+                  key={f.ingredient_name}
+                  className="flex flex-col justify-between space-y-4 rounded-xl border border-black/8 bg-white p-5"
+                >
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-base font-medium">{f.ingredient_name}</h3>
+                      <span
+                        className={`rounded-md px-2 py-0.5 text-xs font-medium ${
+                          f.action === "stock_up"
+                            ? "bg-red-50 text-[#B83B24]"
+                            : f.action === "lock_rate"
+                              ? "bg-amber-50 text-[#B45309]"
+                              : "bg-emerald-50 text-[#15803D]"
+                        }`}
+                      >
+                        {f.action.replace("_", " ")}
+                      </span>
+                    </div>
+                    <div className="flex items-baseline gap-2 font-mono tabular-nums">
+                      <span className="text-xl font-medium">
+                        {formatINR(f.current_price)}/{f.unit}
+                      </span>
+                      <span
+                        className={`text-xs ${
+                          f.expected_change_pct > 0 ? "text-[#B83B24]" : "text-[#15803D]"
+                        }`}
+                      >
+                        {f.expected_change_pct > 0 ? "+" : ""}
+                        {f.expected_change_pct}% next mo
+                      </span>
+                    </div>
+                  </div>
+
+                  <ForecastChart series={f.series} />
+
+                  <p className="text-xs leading-relaxed text-[#57534E]">{f.rationale}</p>
+                </div>
+              ))}
+            </div>
+          )}
+        </main>
+      </div>
     </div>
   );
 }
