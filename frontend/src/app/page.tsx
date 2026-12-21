@@ -333,6 +333,17 @@ export default function Home() {
   const [copied, setCopied] = useState(false);
 
   const [vendors, setVendors] = useState<Vendor[]>([]);
+  const [posSuggestions, setPosSuggestions] = useState<
+    {
+      ingredient_name: string;
+      unit: BaseUnit;
+      consumed_qty: number;
+      stock_on_hand: number;
+      suggested_order_qty: number;
+      estimated_unit_price: number;
+      estimated_cost: number;
+    }[]
+  >([]);
   const [orders, setOrders] = useState<PurchaseOrder[]>([]);
   const [poVendorId, setPoVendorId] = useState("");
   const [poItemName, setPoItemName] = useState("Amul Butter");
@@ -632,6 +643,38 @@ export default function Home() {
     if (res.ok) setWasteItems(await res.json());
   }
 
+  async function syncPosRequisition() {
+    const res = await fetch(`${API_BASE}/api/v1/integrations/pos/sample-requisition`);
+    if (res.ok) setPosSuggestions(await res.json());
+  }
+
+  async function downloadAccountingExport(format: "tally_xml" | "zoho_csv") {
+    if (!audit) return;
+    const res = await fetch(`${API_BASE}/api/v1/integrations/accounting/export`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        format,
+        vendor_name: audit.vendor_name,
+        vendor_gstin: audit.vendor_gstin,
+        invoice_number: audit.invoice_number,
+        invoice_date: audit.invoice_date,
+        total_amount: audit.total_amount,
+        items: audit.items,
+      }),
+    });
+    if (!res.ok) return;
+    const blob = new Blob([await res.text()], {
+      type: format === "tally_xml" ? "application/xml" : "text/csv",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = format === "tally_xml" ? "mandi-tally-voucher.xml" : "mandi-zoho-bill.csv";
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
   const whatsappUrl = audit
     ? `https://wa.me/${(audit.vendor_phone || "").replace(/\D/g, "")}?text=${encodeURIComponent(
         draftText
@@ -843,8 +886,24 @@ export default function Home() {
 
                   <div className="grid gap-6 lg:grid-cols-3">
                     <section className="overflow-hidden rounded-xl border border-black/8 bg-white lg:col-span-2">
-                      <div className="border-b border-black/8 px-5 py-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black/8 px-5 py-4">
                         <h3 className="text-sm font-medium">Normalized SKU ledger</h3>
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            onClick={() => downloadAccountingExport("tally_xml")}
+                            className="rounded-lg border border-black/10 px-2.5 py-1 text-xs font-medium text-[#57534E] transition-colors hover:bg-[#FAF9F6] hover:text-[#1C1917]"
+                          >
+                            Tally XML
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => downloadAccountingExport("zoho_csv")}
+                            className="rounded-lg border border-black/10 px-2.5 py-1 text-xs font-medium text-[#57534E] transition-colors hover:bg-[#FAF9F6] hover:text-[#1C1917]"
+                          >
+                            Zoho CSV
+                          </button>
+                        </div>
                       </div>
                       <div className="overflow-x-auto">
                         <table className="w-full text-left text-sm">
@@ -1069,6 +1128,58 @@ export default function Home() {
               </form>
 
               <section className="space-y-4 lg:col-span-2">
+                <div className="rounded-xl border border-black/8 bg-white p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h2 className="text-sm font-medium">POS smart reorder</h2>
+                      <p className="text-xs text-[#78716C]">
+                        Suggested quantities from Petpooja dish sales minus current stock
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={syncPosRequisition}
+                      className="rounded-lg border border-black/10 px-3 py-1.5 text-xs font-medium transition-colors hover:bg-[#FAF9F6]"
+                    >
+                      Sync POS sales
+                    </button>
+                  </div>
+                  {posSuggestions.length > 0 && (
+                    <div className="mt-4 divide-y divide-black/6 border-t border-black/6">
+                      {posSuggestions.map((s) => (
+                        <div
+                          key={s.ingredient_name}
+                          className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs"
+                        >
+                          <div>
+                            <span className="font-medium text-[#1C1917]">{s.ingredient_name}</span>
+                            <span className="ml-2 font-mono tabular-nums text-[#78716C]">
+                              Used {s.consumed_qty} {s.unit} · On hand {s.stock_on_hand} {s.unit}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-3">
+                            <span className="font-mono font-medium tabular-nums text-[#B83B24]">
+                              Order {s.suggested_order_qty} {s.unit}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPoItemName(s.ingredient_name);
+                                setPoQty(String(s.suggested_order_qty));
+                                setPoUnit(s.unit);
+                                setPoPrice(String(s.estimated_unit_price));
+                              }}
+                              className="rounded-md border border-black/10 px-2 py-1 font-medium hover:bg-[#FAF9F6]"
+                            >
+                              Fill PO
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
                 <h2 className="text-sm font-medium">Active orders ({orders.length})</h2>
                 {orders.length === 0 ? (
                   <div className="rounded-xl border border-dashed border-black/12 bg-white p-8 text-center text-sm text-[#78716C]">
