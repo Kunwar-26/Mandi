@@ -1,65 +1,56 @@
-# 🥭 MANDI — AI-Powered Purchasing Manager for Indian F&B
+# 🥭 MANDI — Your AI Purchasing Assistant for Food Businesses
 
-**MANDI** (inspired by South Asia's wholesale agricultural markets) is an AI-powered procurement, invoice-audit, and supplier-negotiation copilot built for small-to-medium food businesses in India—specialty cafés, bakeries, cloud kitchens, and independent restaurants.
+Running a café, bakery, cloud kitchen, or restaurant is hard enough without having to double-check every supplier bill by hand.
 
-> **Prototype Preview:** The working Phase 1 MVP (FastAPI backend + Next.js dashboard) is live on the [`Mandi-preview-1`](../../tree/Mandi-preview-1) branch.
-
----
-
-## Why MANDI?
-
-Small food businesses lose 5–12% of their margins to:
-- **Opaque supplier pricing** across fragmented local distributors.
-- **Messy wholesale units** (`peti`, `bori`, `15L tin`, `500g x 20`) that make apples-to-apples comparison hard.
-- **Billing & GST math errors** buried in paper bills and WhatsApp PDFs.
-- **Reactive ordering** without connecting ingredient price changes to menu/recipe margins.
+**MANDI** is a simple, smart purchasing assistant built for Indian food businesses. Just snap or upload a photo of your supplier's bill—in under 2 minutes, MANDI checks the math, compares prices against local wholesale rates, and writes a polite WhatsApp message you can send to your supplier with one tap to ask for a better rate.
 
 ---
 
-## Core Capabilities
+## Why Kitchen Owners Use MANDI
 
-- **2-Minute Invoice Audit:** Upload a vendor bill photo/PDF (or run a sample Indian café/bakery bill) to extract line items, verify math/GST totals, and flag overpriced SKUs immediately.
-- **Indian SKU & Unit Normalization:** Converts local pack formats (`500g x 20`, `15L tin`, `bori (50kg)`, `peti (20kg)`) into standardized base units (`kg`, `L`, `unit`) and canonical ingredients.
-- **1-Tap WhatsApp Counter-Offer Copilot:** Drafts polite, context-aware negotiation messages (`Professional`, `Warm`, or `Hinglish`) with exact target rates and a `wa.me` deep link.
-- **Roadmap (Phase 2–3):** Neighborhood Group Purchasing (GPO) pools, Petpooja/Posist & TallyPrime/Zoho Books integrations, dynamic recipe costing, and shelf-life/waste analytics.
-
----
-
-## Tech Stack
-
-| Layer | Technology |
-| :--- | :--- |
-| **Frontend** | Next.js (App Router, TypeScript), Tailwind CSS, Lucide Icons |
-| **Backend & AI** | Python 3.12+, FastAPI, Pydantic, Gemini Multimodal API (`google-genai`) |
-| **Database** | SQLite (zero-setup local dev) / PostgreSQL + TimescaleDB + `pgvector` (production) |
-| **Testing** | `pytest` (API & unit normalization), `next build` (frontend) |
+- **Catch Overcharging Instantly:** Suppliers often raise prices quietly by ₹10–₹50 per unit. MANDI spots price increases right away and shows you how much you can save.
+- **No More Confusing Pack Sizes:** Whether a bill says `500g x 20`, `15L tin`, `bori (50kg)`, or `peti (20kg)`, MANDI automatically converts everything into simple `per kg` or `per litre` prices so you can compare suppliers fairly.
+- **Spot Billing & GST Mistakes:** Automatically checks quantity × rate + GST on every line item so you never overpay due to a calculation error.
+- **Polite 1-Tap WhatsApp Negotiation:** Don't know how to word a rate-revision message? MANDI drafts a respectful message (in **Professional English**, **Warm**, or **Hinglish**) that you can review and send straight on WhatsApp.
 
 ---
 
-## Quick Start (on `Mandi-preview-1`)
+## How It Works (in 3 Simple Steps)
 
-```bash
-git checkout Mandi-preview-1
-```
+1. **Upload Your Bill (or Try a Sample):** Snap a photo or upload a PDF of any recent supplier bill. Want to see how it works first? Click one of the sample bills (**Bengaluru Café** or **Mumbai Bakery**) to test it immediately.
+2. **Review Your Instant Audit:** See your total bill, any math errors, and every item where you're paying more than the local market benchmark—along with your estimated monthly savings in `₹`.
+3. **Send Your Counter-Offer on WhatsApp:** Pick your preferred message tone, make any edits you like, and click **Open WhatsApp** to send it to your supplier.
 
-### 1. Start the FastAPI Backend
+---
+
+## How to Install & Use MANDI on Your Computer
+
+Before you begin, make sure **Python** and **Node.js** are installed on your computer.
+
+### Step 1: Download the App
+Download or clone the preview version (`Mandi-preview-1`) onto your computer and open the folder.
+
+### Step 2: Start the Bill-Checking Engine
+Open a terminal inside the `api` folder and run:
 ```powershell
-cd api
 python -m venv .venv
 .\.venv\Scripts\pip.exe install -r requirements.txt
-.\.venv\Scripts\uvicorn.exe app.main:app --reload --port 8000
+.\.venv\Scripts\uvicorn.exe app.main:app --port 8000
 ```
-*(Optional: set `GEMINI_API_KEY` in `.env` to enable live image/PDF invoice OCR; sample demo audits work out-of-the-box without a key.)*
+*(Optional: If you want to scan your own real bill photos/PDFs, add your `GEMINI_API_KEY` in a `.env` file. Without a key, you can still explore the full app using the built-in sample bills.)*
 
-Run backend tests:
+### Step 3: Start the MANDI Screen
+Open a second terminal inside the `web` folder and run:
 ```powershell
-.\.venv\Scripts\python.exe -m pytest -v
-```
-
-### 2. Start the Next.js Frontend
-```powershell
-cd web
 npm install
 npm run dev
 ```
-Open `http://localhost:3000`.
+Now open your browser and go to **`http://localhost:3000`**—you're ready to audit your first bill!
+
+---
+
+## What's Coming Next
+
+- **Group Buying (Save Together):** Pool orders for oil, dairy, flour, and packaging with nearby cafés and bakeries to unlock bulk wholesale discounts.
+- **Automatic Recipe Costing:** Know right away when a change in butter, milk, or coffee bean prices affects your profit on each menu item.
+- **Shelf-Life & Waste Alerts:** Get gentle reminders before ingredients expire so less food goes to waste.
