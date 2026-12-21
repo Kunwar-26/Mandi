@@ -1,0 +1,62 @@
+{
+  "butter_unsalted": {
+    "canonical_name": "Unsalted Butter",
+    "base_unit": "kg",
+    "benchmark_inr": 520.0,
+    "aliases": ["amul btr", "amul butter", "butter", "white butter", "makhan", "unsalted butter"]
+  },
+  "refined_sunflower_oil": {
+    "canonical_name": "Refined Sunflower Oil",
+    "base_unit": "L",
+    "benchmark_inr": 128.0,
+    "aliases": ["sunflower oil", "fortune oil", "saffola", "refined oil", "cooking oil"]
+  },
+  "tomato_fresh": {
+    "canonical_name": "Fresh Tomatoes (Grade A)",
+    "base_unit": "kg",
+    "benchmark_inr": 34.0,
+    "aliases": ["tomato", "tomatoes", "tamatar", "hybrid tomato", "desi tomato"]
+  },
+  "whole_milk": {
+    "canonical_name": "Full Cream Milk",
+    "base_unit": "L",
+    "benchmark_inr": 58.0,
+    "aliases": ["milk", "full cream milk", "nandini milk", "amul gold", "doodh", "toned milk"]
+  },
+  "maida_flour": {
+    "canonical_name": "Refined Flour (Maida)",
+    "base_unit": "kg",
+    "benchmark_inr": 38.0,
+    "aliases": ["maida", "refined flour", "bakery flour", "all purpose flour"]
+  },
+  "arabica_coffee_beans": {
+    "canonical_name": "Roasted Arabica Coffee Beans",
+    "base_unit": "kg",
+    "benchmark_inr": 860.0,
+    "aliases": ["arabica", "coffee beans", "espresso roast", "chikmagalur coffee", "roasted coffee"]
+  },
+  "paneer_fresh": {
+    "canonical_name": "Fresh Malai Paneer",
+    "base_unit": "kg",
+    "benchmark_inr": 340.0,
+    "aliases": ["paneer", "malai paneer", "cottage cheese"]
+  },
+  "sugar_refined": {
+    "canonical_name": "Refined Sugar (M-30)",
+    "base_unit": "kg",
+    "benchmark_inr": 44.0,
+    "aliases": ["sugar", "cheeni", "white sugar", "m30 sugar"]
+  },
+  "cheese_mozzarella": {
+    "canonical_name": "Diced Mozzarella Cheese",
+    "base_unit": "kg",
+    "benchmark_inr": 460.0,
+    "aliases": ["mozzarella", "pizza cheese", "diced cheese"]
+  },
+  "takeaway_cup_250ml": {
+    "canonical_name": "Paper Coffee Cup (250ml)",
+    "base_unit": "unit",
+    "benchmark_inr": 3.2,
+    "aliases": ["paper cup", "coffee cup", "250ml cup", "ripple cup", "takeaway cup"]
+  }
+}
