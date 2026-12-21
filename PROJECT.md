@@ -49,3 +49,15 @@ MANDI solves this by:
 ## 5. Business Model (India-Specific)
 - **Phase 1:** Low-Base SaaS — Free (1 outlet, 25 bills/mo), Growth (₹999–₹1,499/mo/outlet), Pro (₹2,999/mo/outlet).
 - **Phase 2+:** Layer in GPO supplier rebates (1.5–3% on pooled staples) once neighborhood density is established.
+
+## 6. Brand & Visual System
+Keep all marketing surfaces and app screens aligned to one system (`limewash-ochre`):
+- **Palette:**
+  - Background (`--p-bg`): `#f4efe5` (warm limewash cream)
+  - Surface (`--p-surface`): `#e7dfcf`
+  - Primary Ink (`--p-ink`): `#29251e` (deep espresso)
+  - Muted Text (`--p-muted`): `#675e51`
+  - Accent / Action (`--p-accent`, `--p-action`): `#8c6418` (ochre gold) with `#ffffff` label ink
+  - Inverse Ground (`--p-inv-bg` / `--p-inv-surface`): `#29251e` / `#35312a` with `#f4efe5` ink
+- **Typography:** `Schibsted Grotesk` (display & body, headline weight `400`) + `JetBrains Mono` (tabular numbers, rates, quantities, and codes).
+- **Logo Mark:** Flat 2D geometric **M** with scale-yoke shoulders in `#29251e` above a woven mandi basket in `#8c6418` on `#f4efe5` (no gradients, shadows, or 3D effects).

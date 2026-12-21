@@ -7,6 +7,7 @@ Mandi_TurtleNinjas_Startup_Buildathon_2026.pdf
 .DS_Store
 .vscode/
 .idea/
+.taste-skill/
 
 # Environment & secrets
 .env
