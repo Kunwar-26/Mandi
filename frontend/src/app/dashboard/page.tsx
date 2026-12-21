@@ -16,7 +16,10 @@ import {
   Upload,
   Users,
 } from "lucide-react";
+import Link from "next/link";
 import { useEffect, useState } from "react";
+
+import { getSupabaseBrowserClient } from "@/lib/supabase";
 
 type BaseUnit = "kg" | "L" | "pcs";
 type FlagType = "ok" | "watch" | "overcharged";
@@ -370,11 +373,23 @@ export default function Home() {
   const [wasteQty, setWasteQty] = useState("2");
   const [forecasts, setForecasts] = useState<IngredientForecast[]>([]);
 
-  async function loadAllData() {
+  const [accessToken, setAccessToken] = useState<string | null>(null);
+  const [userEmail, setUserEmail] = useState<string | null>(null);
+
+  function authHeaders(extra?: Record<string, string>): Record<string, string> {
+    const base: Record<string, string> = { ...(extra ?? {}) };
+    if (accessToken) base.Authorization = `Bearer ${accessToken}`;
+    return base;
+  }
+
+  async function loadAllData(tokenOverride?: string | null) {
+    const headers: Record<string, string> = tokenOverride
+      ? { Authorization: `Bearer ${tokenOverride}` }
+      : {};
     try {
       const [vRes, poRes, recRes, gpoRes, expRes, wstRes, fctRes] = await Promise.all([
-        fetch(`${API_BASE}/api/v1/vendors`),
-        fetch(`${API_BASE}/api/v1/purchase-orders`),
+        fetch(`${API_BASE}/api/v1/vendors`, { headers }),
+        fetch(`${API_BASE}/api/v1/purchase-orders`, { headers }),
         fetch(`${API_BASE}/api/v1/recipes`),
         fetch(`${API_BASE}/api/v1/gpo/pools`),
         fetch(`${API_BASE}/api/v1/intelligence/expiry-alerts`),
@@ -398,15 +413,38 @@ export default function Home() {
   }
 
   useEffect(() => {
-    loadAllData();
+    async function init() {
+      const supabase = getSupabaseBrowserClient();
+      if (supabase) {
+        const { data } = await supabase.auth.getSession();
+        const token = data.session?.access_token ?? null;
+        setAccessToken(token);
+        setUserEmail(data.session?.user?.email ?? null);
+        await loadAllData(token);
+      } else {
+        await loadAllData(null);
+      }
+    }
+    init();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  async function handleSignOut() {
+    const supabase = getSupabaseBrowserClient();
+    if (supabase) await supabase.auth.signOut();
+    setAccessToken(null);
+    setUserEmail(null);
+    await loadAllData(null);
+  }
 
   async function runDemoAudit() {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`${API_BASE}/api/v1/invoices/audit/demo`, { method: "POST" });
+      const res = await fetch(`${API_BASE}/api/v1/invoices/audit/demo`, {
+        method: "POST",
+        headers: authHeaders(),
+      });
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
         throw new Error(body.detail || `Request failed (${res.status})`);
@@ -730,9 +768,26 @@ export default function Home() {
           ))}
         </nav>
 
-        <div className="mt-auto rounded-xl border border-black/8 bg-white p-3 text-xs text-[#57534E]">
-          <div className="font-medium text-[#1C1917]">Demo outlet</div>
-          <div className="mt-0.5 text-[#78716C]">Gurugram · Restaurant</div>
+        <div className="mt-auto space-y-2 rounded-xl border border-black/8 bg-white p-3 text-xs text-[#57534E]">
+          <div className="truncate font-medium text-[#1C1917]">
+            {userEmail ? userEmail : "Demo outlet"}
+          </div>
+          <div className="flex items-center justify-between text-[#78716C]">
+            <span>{userEmail ? "Signed in" : "Gurugram · Demo"}</span>
+            {userEmail ? (
+              <button
+                type="button"
+                onClick={handleSignOut}
+                className="font-medium text-[#B83B24] hover:underline"
+              >
+                Sign out
+              </button>
+            ) : (
+              <Link href="/login" className="font-medium text-[#B83B24] hover:underline">
+                Sign in
+              </Link>
+            )}
+          </div>
         </div>
       </aside>
 

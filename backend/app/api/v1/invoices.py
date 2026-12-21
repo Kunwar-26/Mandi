@@ -1,7 +1,8 @@
 from typing import Annotated
 
-from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 
+from app.core.auth import get_current_outlet_id
 from app.core.config import settings
 from app.schemas.invoice import CounterOfferRequest, InvoiceAuditResponse
 from app.services.audit import (
@@ -24,18 +25,21 @@ MAX_FILE_BYTES = 10 * 1024 * 1024  # 10 MB
 
 
 @router.post("/audit/demo", response_model=InvoiceAuditResponse)
-async def audit_demo_invoice() -> InvoiceAuditResponse:
+async def audit_demo_invoice(
+    outlet_id: Annotated[str, Depends(get_current_outlet_id)],
+) -> InvoiceAuditResponse:
     """Run an Instant Invoice Audit on a sample Indian supplier bill."""
     extracted = demo_extracted_invoice()
-    benchmarks = {**DEFAULT_BENCHMARKS_INR, **get_historical_benchmarks()}
+    benchmarks = {**DEFAULT_BENCHMARKS_INR, **get_historical_benchmarks(outlet_id)}
     result = audit_extracted_invoice(extracted, benchmarks=benchmarks, used_demo_fallback=True)
-    persist_audit_result(result)
+    persist_audit_result(result, outlet_id=outlet_id)
     return result
 
 
 @router.post("/audit", response_model=InvoiceAuditResponse)
 async def audit_uploaded_invoice(
     file: Annotated[UploadFile, File(...)],
+    outlet_id: Annotated[str, Depends(get_current_outlet_id)],
 ) -> InvoiceAuditResponse:
     """Upload a vendor invoice (photo or PDF) and return normalized SKUs, audit, and drafts."""
     mime_type = file.content_type or ""
@@ -65,11 +69,11 @@ async def audit_uploaded_invoice(
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Invoice extraction failed: {exc}") from exc
 
-    benchmarks = {**DEFAULT_BENCHMARKS_INR, **get_historical_benchmarks()}
+    benchmarks = {**DEFAULT_BENCHMARKS_INR, **get_historical_benchmarks(outlet_id)}
     result = audit_extracted_invoice(
         extracted, benchmarks=benchmarks, used_demo_fallback=False
     )
-    persist_audit_result(result)
+    persist_audit_result(result, outlet_id=outlet_id)
     return result
 
 
