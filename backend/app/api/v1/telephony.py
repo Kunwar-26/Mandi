@@ -127,6 +127,9 @@ async def twilio_media_stream(websocket: WebSocket) -> None:
     )
     config = types.LiveConnectConfig(
         response_modalities=[types.Modality.AUDIO],
+        speech_config=types.SpeechConfig(
+            language_code="en-IN" if language == "English" else "hi-IN"
+        ),
         system_instruction=types.Content(parts=[types.Part(text=sys_prompt)]),
     )
 
