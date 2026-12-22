@@ -9,7 +9,10 @@ import {
   FileCheck2,
   FileSpreadsheet,
   MessageSquare,
+  Mic,
   PackageCheck,
+  PhoneCall,
+  PhoneOff,
   Send,
   ShoppingCart,
   TrendingUp,
@@ -17,7 +20,7 @@ import {
   Users,
 } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { getSupabaseBrowserClient } from "@/lib/supabase";
 
@@ -33,7 +36,8 @@ type TabType =
   | "gpo"
   | "expiry"
   | "waste"
-  | "forecast";
+  | "forecast"
+  | "voice";
 type POStatus = "draft" | "sent" | "confirmed" | "received" | "cancelled";
 
 interface NormalizedLineItem {
@@ -303,6 +307,7 @@ const NAV_GROUPS: {
       { key: "audit", label: "Invoice audit", icon: FileSpreadsheet },
       { key: "orders", label: "Purchase orders", icon: ShoppingCart },
       { key: "vendors", label: "Suppliers", icon: Users },
+      { key: "voice", label: "Voice calls", icon: PhoneCall },
     ],
   },
   {
@@ -372,6 +377,33 @@ export default function Home() {
   const [wasteIng, setWasteIng] = useState("Tomato");
   const [wasteQty, setWasteQty] = useState("2");
   const [forecasts, setForecasts] = useState<IngredientForecast[]>([]);
+
+  // Voice Negotiation Simulator state
+  const [voiceVendor, setVoiceVendor] = useState("Gupta Dairy & Wholesale Traders");
+  const [voiceItem, setVoiceItem] = useState("Amul Butter");
+  const [voiceQty, setVoiceQty] = useState("20");
+  const [voiceUnit, setVoiceUnit] = useState<BaseUnit>("kg");
+  const [voiceTarget, setVoiceTarget] = useState("520");
+  const [voiceWalkAway, setVoiceWalkAway] = useState("545");
+  const [voiceLang, setVoiceLang] = useState<"Hinglish" | "Hindi" | "English">("Hinglish");
+  const [callState, setCallState] = useState<"idle" | "connecting" | "live">("idle");
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [voiceTextInput, setVoiceTextInput] = useState("");
+  const [transcript, setTranscript] = useState<
+    { speaker: "mandi" | "supplier"; text: string }[]
+  >([]);
+  const [extractedQuote, setExtractedQuote] = useState<{
+    quoted_unit_price: number | null;
+    delivery_eta: string | null;
+    summary: string;
+  } | null>(null);
+
+  const wsRef = useRef<WebSocket | null>(null);
+  const micStreamRef = useRef<MediaStream | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const processorRef = useRef<ScriptProcessorNode | null>(null);
+  const nextPlayTimeRef = useRef<number>(0);
+  const activeSourcesRef = useRef<AudioBufferSourceNode[]>([]);
 
   const [accessToken, setAccessToken] = useState<string | null>(null);
   const [userEmail, setUserEmail] = useState<string | null>(null);
@@ -727,6 +759,172 @@ export default function Home() {
     a.download = format === "tally_xml" ? "mandi-tally-voucher.xml" : "mandi-zoho-bill.csv";
     a.click();
     URL.revokeObjectURL(url);
+  }
+
+  function stopVoiceCall() {
+    wsRef.current?.close();
+    wsRef.current = null;
+    processorRef.current?.disconnect();
+    processorRef.current = null;
+    micStreamRef.current?.getTracks().forEach((t) => t.stop());
+    micStreamRef.current = null;
+    activeSourcesRef.current.forEach((s) => {
+      try {
+        s.stop();
+      } catch {
+        // already stopped
+      }
+    });
+    activeSourcesRef.current = [];
+    audioCtxRef.current?.close();
+    audioCtxRef.current = null;
+    nextPlayTimeRef.current = 0;
+    setCallState("idle");
+  }
+
+  function playPcm24k(base64Audio: string) {
+    const ctx = audioCtxRef.current;
+    if (!ctx) return;
+    const binary = atob(base64Audio);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    const int16 = new Int16Array(bytes.buffer);
+    const float32 = new Float32Array(int16.length);
+    for (let i = 0; i < int16.length; i++) float32[i] = int16[i] / 32768;
+
+    const audioBuf = ctx.createBuffer(1, float32.length, 24000);
+    audioBuf.copyToChannel(float32, 0);
+    const src = ctx.createBufferSource();
+    src.buffer = audioBuf;
+    src.connect(ctx.destination);
+    const startAt = Math.max(ctx.currentTime, nextPlayTimeRef.current);
+    src.start(startAt);
+    nextPlayTimeRef.current = startAt + audioBuf.duration;
+    activeSourcesRef.current.push(src);
+    src.onended = () => {
+      activeSourcesRef.current = activeSourcesRef.current.filter((s) => s !== src);
+    };
+  }
+
+  async function startVoiceCall() {
+    setVoiceError(null);
+    setExtractedQuote(null);
+    setTranscript([]);
+    setCallState("connecting");
+
+    try {
+      const ctx = new AudioContext();
+      audioCtxRef.current = ctx;
+      nextPlayTimeRef.current = ctx.currentTime;
+
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
+      });
+      micStreamRef.current = stream;
+
+      const wsBase = API_BASE.replace(/^http/, "ws");
+      const params = new URLSearchParams({
+        vendor_name: voiceVendor,
+        item: voiceItem,
+        qty: voiceQty,
+        unit: voiceUnit,
+        target_price: voiceTarget,
+        walk_away_price: voiceWalkAway,
+        language: voiceLang,
+      });
+      const ws = new WebSocket(`${wsBase}/api/v1/voice/negotiate?${params.toString()}`);
+      wsRef.current = ws;
+
+      ws.onmessage = (event) => {
+        const msg = JSON.parse(event.data);
+        if (msg.type === "ready") {
+          setCallState("live");
+        } else if (msg.type === "audio" && msg.data) {
+          playPcm24k(msg.data);
+        } else if (msg.type === "interrupted") {
+          activeSourcesRef.current.forEach((s) => {
+            try {
+              s.stop();
+            } catch {
+              // ignore
+            }
+          });
+          activeSourcesRef.current = [];
+          if (audioCtxRef.current) nextPlayTimeRef.current = audioCtxRef.current.currentTime;
+        } else if (msg.type === "transcript" && msg.text) {
+          setTranscript((prev) => {
+            const last = prev[prev.length - 1];
+            if (last && last.speaker === msg.speaker) {
+              return [...prev.slice(0, -1), { speaker: msg.speaker, text: last.text + msg.text }];
+            }
+            return [...prev, { speaker: msg.speaker, text: msg.text }];
+          });
+        } else if (msg.type === "error") {
+          setVoiceError(msg.message || "Voice session error");
+          stopVoiceCall();
+        }
+      };
+
+      ws.onerror = () => {
+        setVoiceError("WebSocket connection to backend failed.");
+        stopVoiceCall();
+      };
+      ws.onclose = () => {
+        setCallState("idle");
+      };
+
+      const source = ctx.createMediaStreamSource(stream);
+      const processor = ctx.createScriptProcessor(4096, 1, 1);
+      processorRef.current = processor;
+      const ratio = ctx.sampleRate / 16000;
+
+      processor.onaudioprocess = (e) => {
+        if (ws.readyState !== WebSocket.OPEN) return;
+        const input = e.inputBuffer.getChannelData(0);
+        const outLen = Math.floor(input.length / ratio);
+        const pcm16 = new Int16Array(outLen);
+        for (let i = 0; i < outLen; i++) {
+          const sample = Math.max(-1, Math.min(1, input[Math.floor(i * ratio)]));
+          pcm16[i] = sample < 0 ? sample * 32768 : sample * 32767;
+        }
+        const bytes = new Uint8Array(pcm16.buffer);
+        let binary = "";
+        for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+        ws.send(JSON.stringify({ type: "audio", data: btoa(binary) }));
+      };
+
+      source.connect(processor);
+      processor.connect(ctx.destination);
+    } catch (err) {
+      setVoiceError(
+        err instanceof Error ? err.message : "Microphone permission or audio setup failed."
+      );
+      stopVoiceCall();
+    }
+  }
+
+  function sendVoiceTextTurn(e: React.FormEvent) {
+    e.preventDefault();
+    if (!voiceTextInput.trim() || wsRef.current?.readyState !== WebSocket.OPEN) return;
+    const text = voiceTextInput.trim();
+    wsRef.current.send(JSON.stringify({ type: "text", text }));
+    setTranscript((prev) => [...prev, { speaker: "supplier", text }]);
+    setVoiceTextInput("");
+  }
+
+  async function handleExtractVoiceQuote() {
+    const joined = transcript.map((t) => `${t.speaker}: ${t.text}`).join("\n");
+    const res = await fetch(`${API_BASE}/api/v1/voice/extract-quote`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        vendor_name: voiceVendor,
+        item: voiceItem,
+        unit: voiceUnit,
+        transcript: joined,
+      }),
+    });
+    if (res.ok) setExtractedQuote(await res.json());
   }
 
   const whatsappUrl = audit
@@ -1880,6 +2078,216 @@ export default function Home() {
                   <p className="text-xs leading-relaxed text-[#57534E]">{f.rationale}</p>
                 </div>
               ))}
+            </div>
+          )}
+
+          {activeTab === "voice" && (
+            <div className="grid gap-6 lg:grid-cols-3">
+              <div className="space-y-4 rounded-xl border border-black/8 bg-white p-5">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-sm font-medium">Negotiation call setup</h2>
+                  <span
+                    className={`rounded-md px-2 py-0.5 font-mono text-xs font-medium ${
+                      callState === "live"
+                        ? "bg-emerald-50 text-[#15803D]"
+                        : callState === "connecting"
+                          ? "bg-amber-50 text-[#B45309]"
+                          : "bg-[#FAF9F6] text-[#78716C]"
+                    }`}
+                  >
+                    {callState === "live"
+                      ? "Live"
+                      : callState === "connecting"
+                        ? "Connecting"
+                        : "Idle"}
+                  </span>
+                </div>
+
+                <div>
+                  <label className="block text-xs text-[#57534E]">Supplier</label>
+                  <input
+                    value={voiceVendor}
+                    onChange={(e) => setVoiceVendor(e.target.value)}
+                    disabled={callState !== "idle"}
+                    className="mt-1 w-full rounded-lg border border-black/10 bg-[#FAF9F6] px-3 py-2 text-sm"
+                  />
+                </div>
+
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="col-span-2">
+                    <label className="block text-xs text-[#57534E]">Item</label>
+                    <input
+                      value={voiceItem}
+                      onChange={(e) => setVoiceItem(e.target.value)}
+                      disabled={callState !== "idle"}
+                      className="mt-1 w-full rounded-lg border border-black/10 bg-[#FAF9F6] px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-[#57534E]">Qty ({voiceUnit})</label>
+                    <input
+                      type="number"
+                      value={voiceQty}
+                      onChange={(e) => setVoiceQty(e.target.value)}
+                      disabled={callState !== "idle"}
+                      className="mt-1 w-full rounded-lg border border-black/10 bg-[#FAF9F6] px-3 py-2 font-mono text-sm tabular-nums"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-xs text-[#57534E]">Target ₹/{voiceUnit}</label>
+                    <input
+                      type="number"
+                      value={voiceTarget}
+                      onChange={(e) => setVoiceTarget(e.target.value)}
+                      disabled={callState !== "idle"}
+                      className="mt-1 w-full rounded-lg border border-black/10 bg-[#FAF9F6] px-3 py-2 font-mono text-sm tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-[#57534E]">Walk-away ₹</label>
+                    <input
+                      type="number"
+                      value={voiceWalkAway}
+                      onChange={(e) => setVoiceWalkAway(e.target.value)}
+                      disabled={callState !== "idle"}
+                      className="mt-1 w-full rounded-lg border border-black/10 bg-[#FAF9F6] px-3 py-2 font-mono text-sm tabular-nums"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs text-[#57534E]">Language</label>
+                  <select
+                    value={voiceLang}
+                    onChange={(e) =>
+                      setVoiceLang(e.target.value as "Hinglish" | "Hindi" | "English")
+                    }
+                    disabled={callState !== "idle"}
+                    className="mt-1 w-full rounded-lg border border-black/10 bg-[#FAF9F6] px-3 py-2 text-sm"
+                  >
+                    <option value="Hinglish">Hinglish</option>
+                    <option value="Hindi">Hindi</option>
+                    <option value="English">English</option>
+                  </select>
+                </div>
+
+                {voiceError && (
+                  <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+                    {voiceError}
+                  </div>
+                )}
+
+                {callState === "idle" ? (
+                  <button
+                    type="button"
+                    onClick={startVoiceCall}
+                    className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-[#B83B24] px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-[#9E311D]"
+                  >
+                    <Mic className="h-4 w-4" strokeWidth={1.5} />
+                    <span>Start live call</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={stopVoiceCall}
+                    className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-[#1C1917] px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-[#332E2A]"
+                  >
+                    <PhoneOff className="h-4 w-4" strokeWidth={1.5} />
+                    <span>End call</span>
+                  </button>
+                )}
+              </div>
+
+              <section className="flex flex-col justify-between space-y-4 rounded-xl border border-black/8 bg-white p-5 lg:col-span-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black/8 pb-3">
+                  <div>
+                    <h3 className="text-sm font-medium">Live call transcript (Gemini 4 Live)</h3>
+                    <p className="text-xs text-[#78716C]">
+                      Speak into your mic as the supplier, or type a reply below
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleExtractVoiceQuote}
+                    disabled={transcript.length === 0}
+                    className="rounded-lg border border-black/10 px-3 py-1.5 text-xs font-medium transition-colors hover:bg-[#FAF9F6] disabled:opacity-40"
+                  >
+                    Extract quote
+                  </button>
+                </div>
+
+                <div className="min-h-[240px] max-h-[360px] space-y-3 overflow-y-auto rounded-lg bg-[#FAF9F6] p-4 text-sm">
+                  {transcript.length === 0 ? (
+                    <p className="text-xs text-[#78716C]">
+                      Click Start live call. Mandi will greet {voiceVendor}, disclose it is an AI
+                      purchasing assistant, and negotiate toward ₹{voiceTarget}/{voiceUnit}.
+                    </p>
+                  ) : (
+                    transcript.map((entry, idx) => (
+                      <div
+                        key={idx}
+                        className={`flex flex-col ${
+                          entry.speaker === "mandi" ? "items-start" : "items-end"
+                        }`}
+                      >
+                        <span className="mb-0.5 text-[11px] font-medium text-[#78716C]">
+                          {entry.speaker === "mandi" ? "Mandi" : "Supplier (you)"}
+                        </span>
+                        <div
+                          className={`max-w-[85%] rounded-lg px-3 py-2 text-xs leading-relaxed ${
+                            entry.speaker === "mandi"
+                              ? "border border-black/8 bg-white text-[#1C1917]"
+                              : "bg-[#1C1917] text-white"
+                          }`}
+                        >
+                          {entry.text}
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                <form onSubmit={sendVoiceTextTurn} className="flex gap-2">
+                  <input
+                    value={voiceTextInput}
+                    onChange={(e) => setVoiceTextInput(e.target.value)}
+                    placeholder="Type supplier reply (e.g. Best rate is ₹530/kg, delivery 8 AM)"
+                    disabled={callState !== "live"}
+                    className="flex-1 rounded-lg border border-black/10 bg-[#FAF9F6] px-3 py-2 text-sm disabled:opacity-50"
+                  />
+                  <button
+                    type="submit"
+                    disabled={callState !== "live"}
+                    className="rounded-lg border border-black/10 px-4 py-2 text-sm font-medium hover:bg-[#FAF9F6] disabled:opacity-50"
+                  >
+                    Send
+                  </button>
+                </form>
+
+                {extractedQuote && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-[#15803D]">
+                    <span>{extractedQuote.summary}</span>
+                    {extractedQuote.quoted_unit_price !== null && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPoItemName(voiceItem);
+                          setPoQty(voiceQty);
+                          setPoUnit(voiceUnit);
+                          setPoPrice(String(extractedQuote.quoted_unit_price));
+                          setActiveTab("orders");
+                        }}
+                        className="rounded-md bg-[#15803D] px-3 py-1 font-medium text-white"
+                      >
+                        Fill PO
+                      </button>
+                    )}
+                  </div>
+                )}
+              </section>
             </div>
           )}
         </main>
