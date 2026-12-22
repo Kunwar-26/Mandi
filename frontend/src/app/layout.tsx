@@ -22,6 +22,7 @@ export default function RootLayout({
       data-ground="sand"
       data-buttons="tonal"
       data-motion=""
+      suppressHydrationWarning
     >
       <body>{children}</body>
     </html>

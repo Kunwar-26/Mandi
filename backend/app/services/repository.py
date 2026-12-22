@@ -403,11 +403,20 @@ def update_purchase_order_status(po_id: str, status: POStatus) -> PurchaseOrderR
     if not resp.data:
         raise ValueError(f"Purchase order '{po_id}' not found.")
     row = resp.data[0]
+    vendor_resp = (
+        client.table("vendors")
+        .select("name, whatsapp_number")
+        .eq("id", row["vendor_id"])
+        .limit(1)
+        .execute()
+    )
+    vendor_info = vendor_resp.data[0] if vendor_resp.data else {}
     return PurchaseOrderRead(
         id=row["id"],
         outlet_id=row["outlet_id"],
         vendor_id=row["vendor_id"],
-        vendor_name="Supplier",
+        vendor_name=vendor_info.get("name") or "Supplier",
+        vendor_whatsapp=vendor_info.get("whatsapp_number"),
         status=row["status"],
         channel=row["channel"],
         total_estimated=float(row.get("total_estimated") or 0.0),
