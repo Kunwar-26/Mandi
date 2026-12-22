@@ -12,6 +12,11 @@ class Settings(BaseSettings):
     supabase_service_role_key: str = ""
     gemini_api_key: str = ""
 
+    twilio_account_sid: str = ""
+    twilio_auth_token: str = ""
+    twilio_from_number: str = ""
+    public_base_url: str = ""
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",

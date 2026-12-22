@@ -431,6 +431,8 @@ export default function DashboardPage() {
   const [voiceTarget, setVoiceTarget] = useState("520");
   const [voiceWalkAway, setVoiceWalkAway] = useState("545");
   const [voiceLang, setVoiceLang] = useState<"Hinglish" | "Hindi" | "English">("Hinglish");
+  const [voicePhone, setVoicePhone] = useState("+91 98110 44219");
+  const [outboundStatus, setOutboundStatus] = useState<string | null>(null);
   const [callState, setCallState] = useState<"idle" | "connecting" | "live">("idle");
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [voiceTextInput, setVoiceTextInput] = useState("");
@@ -969,6 +971,32 @@ export default function DashboardPage() {
     wsRef.current.send(JSON.stringify({ type: "text", text }));
     setTranscript((prev) => [...prev, { speaker: "supplier", text }]);
     setVoiceTextInput("");
+  }
+
+  async function placeRealPhoneCall() {
+    setVoiceError(null);
+    setOutboundStatus(null);
+    const res = await fetch(`${API_BASE}/api/v1/telephony/call`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        to_number: voicePhone,
+        vendor_name: voiceVendor,
+        item: voiceItem,
+        qty: Number(voiceQty) || 1,
+        unit: voiceUnit,
+        target_price: Number(voiceTarget) || 500,
+        walk_away_price: Number(voiceWalkAway) || 550,
+        language: voiceLang,
+      }),
+    });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      setVoiceError(body.detail || `Outbound call failed (${res.status})`);
+      return;
+    }
+    const data: { call_sid: string; status: string } = await res.json();
+    setOutboundStatus(`Call ${data.status} (SID: ${data.call_sid})`);
   }
 
   async function handleExtractVoiceQuote() {
@@ -1843,6 +1871,30 @@ export default function DashboardPage() {
                     <span>End call</span>
                   </button>
                 )}
+
+                <div className="space-y-2 border-t border-[#9E2A2B]/20 pt-3">
+                  <label className="block text-xs text-[#5C5349]">
+                    Or dial real phone (Twilio)
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      value={voicePhone}
+                      onChange={(e) => setVoicePhone(e.target.value)}
+                      placeholder="+91 98..."
+                      className="min-w-0 flex-1 rounded border border-[#192033]/20 bg-[#FCF9F2] px-2.5 py-1.5 font-mono text-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={placeRealPhoneCall}
+                      className="rounded bg-[#192033] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#252E47]"
+                    >
+                      Dial
+                    </button>
+                  </div>
+                  {outboundStatus && (
+                    <p className="font-mono text-[11px] text-[#15803D]">{outboundStatus}</p>
+                  )}
+                </div>
               </div>
 
               <section className="flex flex-col justify-between space-y-4 rounded-sm border border-[#9E2A2B]/35 bg-white p-5 lg:col-span-2">
