@@ -8,9 +8,12 @@ from app.schemas.procurement import (
     PurchaseOrderCreate,
     PurchaseOrderRead,
 )
+from app.services.integrations import dispatch_whatsapp_message
 from app.services.repository import (
+    approve_purchase_order,
     create_purchase_order,
     list_purchase_orders,
+    record_whatsapp_message,
     update_purchase_order_status,
 )
 
@@ -49,3 +52,50 @@ async def set_purchase_order_status(
         return update_purchase_order_status(po_id, payload.status)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/{po_id}/approve", response_model=PurchaseOrderRead)
+async def approve_po(
+    po_id: str,
+    outlet_id: Annotated[str, Depends(get_current_outlet_id)],
+) -> PurchaseOrderRead:
+    """Approve a purchase order that exceeded the outlet spend threshold."""
+    _ = outlet_id
+    try:
+        return approve_purchase_order(po_id, approved_by="Owner")
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/{po_id}/dispatch")
+async def dispatch_po_whatsapp(
+    po_id: str,
+    outlet_id: Annotated[str, Depends(get_current_outlet_id)],
+) -> dict[str, object]:
+    """Dispatch a purchase order over WhatsApp (Meta Cloud API or wa.me fallback)."""
+    orders = list_purchase_orders(outlet_id=outlet_id)
+    target = next((o for o in orders if o.id == po_id), None)
+    if not target:
+        raise HTTPException(status_code=404, detail=f"Purchase order '{po_id}' not found.")
+    if target.status == "pending_approval":
+        raise HTTPException(
+            status_code=400,
+            detail="Purchase order requires owner approval before dispatch.",
+        )
+
+    message_text = target.dispatch_message or (
+        f"Namaste {target.vendor_name} ji, please confirm PO #{target.id[:8]} "
+        f"(Estimated ₹{target.total_estimated:,.2f})."
+    )
+    phone = target.vendor_whatsapp or ""
+    dispatch_info = await dispatch_whatsapp_message(phone, message_text)
+    updated_po = update_purchase_order_status(po_id, "sent")
+    record_whatsapp_message(
+        outlet_id=outlet_id,
+        direction="outbound",
+        phone_number=phone or "unlisted",
+        message_text=message_text,
+        po_id=po_id,
+        parsed_intent="po_dispatch",
+    )
+    return {"purchase_order": updated_po, "dispatch": dispatch_info}

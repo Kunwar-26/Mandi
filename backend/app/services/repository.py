@@ -8,12 +8,15 @@ from app.core.config import settings
 from app.core.db import get_supabase_client
 from app.schemas.invoice import InvoiceAuditResponse, InvoiceSummaryRead
 from app.schemas.procurement import (
+    OutletCreate,
+    OutletRead,
     POLineItem,
     POStatus,
     PurchaseOrderCreate,
     PurchaseOrderRead,
     VendorCreate,
     VendorRead,
+    WhatsAppMessageRead,
 )
 from app.schemas.voice import TranscriptTurn, VoiceCallCreate, VoiceCallRead
 
@@ -51,6 +54,16 @@ _MEM_VENDORS: dict[str, VendorRead] = {
 _MEM_POS: dict[str, PurchaseOrderRead] = {}
 _MEM_INVOICES: list[InvoiceSummaryRead] = []
 _MEM_VOICE_CALLS: list[VoiceCallRead] = []
+_MEM_OUTLETS: dict[str, OutletRead] = {
+    DEFAULT_OUTLET_ID: OutletRead(
+        id=DEFAULT_OUTLET_ID,
+        name="Demo outlet, Gurugram",
+        business_type="restaurant",
+        city="Gurugram",
+        approval_threshold=10000.0,
+    )
+}
+_MEM_WHATSAPP_MESSAGES: list[WhatsAppMessageRead] = []
 
 
 def is_supabase_configured() -> bool:
@@ -299,7 +312,7 @@ def create_vendor(payload: VendorCreate, outlet_id: str = DEFAULT_OUTLET_ID) -> 
 
 def list_purchase_orders(outlet_id: str = DEFAULT_OUTLET_ID) -> list[PurchaseOrderRead]:
     if not is_supabase_configured():
-        return list(_MEM_POS.values())
+        return [po for po in _MEM_POS.values() if po.outlet_id == outlet_id]
     client = get_supabase_client()
     resp = (
         client.table("purchase_orders")
@@ -323,9 +336,34 @@ def list_purchase_orders(outlet_id: str = DEFAULT_OUTLET_ID) -> list[PurchaseOrd
                 total_estimated=float(row.get("total_estimated") or 0.0),
                 items=[],
                 dispatch_message="",
+                approved_by=row.get("approved_by"),
+                vendor_reply=row.get("vendor_reply"),
+                vendor_quoted_price=(
+                    float(row["vendor_quoted_price"])
+                    if row.get("vendor_quoted_price") is not None
+                    else None
+                ),
             )
         )
     return orders
+
+
+def get_outlet_approval_threshold(outlet_id: str) -> float:
+    """Return the PO spend threshold above which owner approval is required."""
+    if not is_supabase_configured():
+        outlet = _MEM_OUTLETS.get(outlet_id)
+        return outlet.approval_threshold if outlet else 10000.0
+    client = get_supabase_client()
+    resp = (
+        client.table("outlets")
+        .select("approval_threshold")
+        .eq("id", outlet_id)
+        .limit(1)
+        .execute()
+    )
+    if resp.data and resp.data[0].get("approval_threshold") is not None:
+        return float(resp.data[0]["approval_threshold"])
+    return 10000.0
 
 
 def create_purchase_order(
@@ -333,10 +371,15 @@ def create_purchase_order(
 ) -> PurchaseOrderRead:
     vendors = {v.id: v for v in list_vendors(outlet_id)}
     vendor = vendors.get(payload.vendor_id)
+    if not vendor and not is_supabase_configured():
+        # Allow default demo vendors across newly created demo outlets
+        vendor = _MEM_VENDORS.get(payload.vendor_id)
     if not vendor:
         raise ValueError(f"Vendor '{payload.vendor_id}' not found.")
 
     total_est = round(sum(item.qty * item.expected_unit_price for item in payload.items), 2)
+    threshold = get_outlet_approval_threshold(outlet_id)
+    initial_status: POStatus = "pending_approval" if total_est > threshold else "draft"
     msg = format_po_message(vendor.name, payload.items, total_est, payload.delivery_note)
 
     if not is_supabase_configured():
@@ -347,7 +390,7 @@ def create_purchase_order(
             vendor_id=vendor.id,
             vendor_name=vendor.name,
             vendor_whatsapp=vendor.whatsapp_number or vendor.phone,
-            status="draft",
+            status=initial_status,
             channel=payload.channel,
             total_estimated=total_est,
             items=payload.items,
@@ -364,7 +407,7 @@ def create_purchase_order(
             {
                 "outlet_id": outlet_id,
                 "vendor_id": vendor.id,
-                "status": "draft",
+                "status": initial_status,
                 "channel": payload.channel,
                 "total_estimated": total_est,
             }
@@ -425,6 +468,249 @@ def update_purchase_order_status(po_id: str, status: POStatus) -> PurchaseOrderR
         total_estimated=float(row.get("total_estimated") or 0.0),
         items=[],
         dispatch_message="",
+        approved_by=row.get("approved_by"),
+        vendor_reply=row.get("vendor_reply"),
+        vendor_quoted_price=(
+            float(row["vendor_quoted_price"])
+            if row.get("vendor_quoted_price") is not None
+            else None
+        ),
+    )
+
+
+def approve_purchase_order(po_id: str, approved_by: str = "Owner") -> PurchaseOrderRead:
+    """Approve a pending_approval PO so it moves to draft/ready-to-send."""
+    if not is_supabase_configured():
+        po = _MEM_POS.get(po_id)
+        if not po:
+            raise ValueError(f"Purchase order '{po_id}' not found.")
+        updated = po.model_copy(update={"status": "draft", "approved_by": approved_by})
+        _MEM_POS[po_id] = updated
+        return updated
+
+    client = get_supabase_client()
+    resp = (
+        client.table("purchase_orders")
+        .update(
+            {
+                "status": "draft",
+                "approved_by": approved_by,
+                "approved_at": datetime.now(UTC).isoformat(),
+            }
+        )
+        .eq("id", po_id)
+        .execute()
+    )
+    if not resp.data:
+        raise ValueError(f"Purchase order '{po_id}' not found.")
+    return update_purchase_order_status(po_id, "draft")
+
+
+def list_outlets(owner_user_id: str | None = None) -> list[OutletRead]:
+    """List outlets for the authenticated owner or demo mode."""
+    if not is_supabase_configured():
+        return list(_MEM_OUTLETS.values())
+    client = get_supabase_client()
+    query = client.table("outlets").select("id, name, business_type, city, approval_threshold")
+    if owner_user_id:
+        query = query.eq("owner_user_id", owner_user_id)
+    resp = query.order("created_at", desc=False).execute()
+    outlets: list[OutletRead] = []
+    for row in resp.data or []:
+        outlets.append(
+            OutletRead(
+                id=str(row["id"]),
+                name=row["name"],
+                business_type=row.get("business_type") or "restaurant",
+                city=row.get("city"),
+                approval_threshold=float(row.get("approval_threshold") or 10000.0),
+            )
+        )
+    return outlets
+
+
+def create_outlet(payload: OutletCreate, owner_user_id: str | None = None) -> OutletRead:
+    """Create a new outlet for multi-location management."""
+    if not is_supabase_configured():
+        outlet_id = str(uuid.uuid4())
+        outlet = OutletRead(id=outlet_id, **payload.model_dump())
+        _MEM_OUTLETS[outlet_id] = outlet
+        return outlet
+
+    client = get_supabase_client()
+    row_data: dict[str, Any] = {
+        "name": payload.name,
+        "business_type": payload.business_type,
+        "city": payload.city,
+        "approval_threshold": payload.approval_threshold,
+    }
+    if owner_user_id:
+        row_data["owner_user_id"] = owner_user_id
+    resp = client.table("outlets").insert(row_data).execute()
+    row = resp.data[0]
+    return OutletRead(
+        id=str(row["id"]),
+        name=row["name"],
+        business_type=row.get("business_type") or "restaurant",
+        city=row.get("city"),
+        approval_threshold=float(row.get("approval_threshold") or 10000.0),
+    )
+
+
+def record_whatsapp_message(
+    *,
+    outlet_id: str,
+    direction: str,
+    phone_number: str,
+    message_text: str,
+    po_id: str | None = None,
+    parsed_intent: str | None = None,
+    quoted_unit_price: float | None = None,
+    delivery_eta: str | None = None,
+) -> WhatsAppMessageRead:
+    """Persist an outbound or inbound WhatsApp message."""
+    if not is_supabase_configured():
+        msg = WhatsAppMessageRead(
+            id=f"wa-{uuid.uuid4().hex[:8]}",
+            outlet_id=outlet_id,
+            po_id=po_id,
+            direction="outbound" if direction == "outbound" else "inbound",
+            phone_number=phone_number,
+            message_text=message_text,
+            parsed_intent=parsed_intent,
+            quoted_unit_price=quoted_unit_price,
+            delivery_eta=delivery_eta,
+            created_at=datetime.now(UTC),
+        )
+        _MEM_WHATSAPP_MESSAGES.append(msg)
+        return msg
+
+    client = get_supabase_client()
+    resp = (
+        client.table("whatsapp_messages")
+        .insert(
+            {
+                "outlet_id": outlet_id,
+                "po_id": po_id,
+                "direction": direction,
+                "phone_number": phone_number,
+                "message_text": message_text,
+                "parsed_intent": parsed_intent,
+                "quoted_unit_price": quoted_unit_price,
+                "delivery_eta": delivery_eta,
+            }
+        )
+        .execute()
+    )
+    row = resp.data[0]
+    return WhatsAppMessageRead(
+        id=str(row["id"]),
+        outlet_id=str(row["outlet_id"]),
+        po_id=row.get("po_id"),
+        direction=row["direction"],
+        phone_number=row["phone_number"],
+        message_text=row["message_text"],
+        parsed_intent=row.get("parsed_intent"),
+        quoted_unit_price=(
+            float(row["quoted_unit_price"]) if row.get("quoted_unit_price") is not None else None
+        ),
+        delivery_eta=row.get("delivery_eta"),
+        created_at=row.get("created_at"),
+    )
+
+
+def list_whatsapp_messages(outlet_id: str = DEFAULT_OUTLET_ID) -> list[WhatsAppMessageRead]:
+    """List recent WhatsApp messages for the active outlet."""
+    if not is_supabase_configured():
+        return [m for m in reversed(_MEM_WHATSAPP_MESSAGES) if m.outlet_id == outlet_id]
+    client = get_supabase_client()
+    resp = (
+        client.table("whatsapp_messages")
+        .select("*")
+        .eq("outlet_id", outlet_id)
+        .order("created_at", desc=True)
+        .limit(30)
+        .execute()
+    )
+    return [
+        WhatsAppMessageRead(
+            id=str(row["id"]),
+            outlet_id=str(row["outlet_id"]),
+            po_id=row.get("po_id"),
+            direction=row["direction"],
+            phone_number=row["phone_number"],
+            message_text=row["message_text"],
+            parsed_intent=row.get("parsed_intent"),
+            quoted_unit_price=(
+                float(row["quoted_unit_price"])
+                if row.get("quoted_unit_price") is not None
+                else None
+            ),
+            delivery_eta=row.get("delivery_eta"),
+            created_at=row.get("created_at"),
+        )
+        for row in (resp.data or [])
+    ]
+
+
+def apply_vendor_whatsapp_reply(
+    *,
+    outlet_id: str,
+    from_number: str,
+    message_text: str,
+    intent: str,
+    quoted_unit_price: float | None = None,
+    delivery_eta: str | None = None,
+) -> PurchaseOrderRead | None:
+    """Match an inbound vendor WhatsApp reply to their latest open PO and update it."""
+    digits = "".join(ch for ch in from_number if ch.isdigit())[-10:]
+    orders = list_purchase_orders(outlet_id)
+    target_po: PurchaseOrderRead | None = None
+    for po in orders:
+        po_digits = "".join(ch for ch in (po.vendor_whatsapp or "") if ch.isdigit())[-10:]
+        if po.status in ("sent", "draft") and (not digits or not po_digits or po_digits == digits):
+            target_po = po
+            break
+
+    record_whatsapp_message(
+        outlet_id=outlet_id,
+        direction="inbound",
+        phone_number=from_number,
+        message_text=message_text,
+        po_id=target_po.id if target_po else None,
+        parsed_intent=intent,
+        quoted_unit_price=quoted_unit_price,
+        delivery_eta=delivery_eta,
+    )
+    if not target_po:
+        return None
+
+    new_status: POStatus = "confirmed" if intent == "confirmed" else target_po.status
+    if not is_supabase_configured():
+        updated = target_po.model_copy(
+            update={
+                "status": new_status,
+                "vendor_reply": message_text,
+                "vendor_quoted_price": quoted_unit_price,
+            }
+        )
+        _MEM_POS[target_po.id] = updated
+        return updated
+
+    client = get_supabase_client()
+    client.table("purchase_orders").update(
+        {
+            "status": new_status,
+            "vendor_reply": message_text,
+            "vendor_quoted_price": quoted_unit_price,
+        }
+    ).eq("id", target_po.id).execute()
+    return target_po.model_copy(
+        update={
+            "status": new_status,
+            "vendor_reply": message_text,
+            "vendor_quoted_price": quoted_unit_price,
+        }
     )
 
 

@@ -59,3 +59,43 @@ def test_whatsapp_webhook_order_parsing() -> None:
     body = msg.json()
     assert len(body["parsed_items"]) == 2
     assert body["parsed_items"][0]["ingredient_name"] == "Red Onion"
+
+
+def test_whatsapp_po_dispatch_and_vendor_reply() -> None:
+    vendors = client.get("/api/v1/vendors").json()
+    po = client.post(
+        "/api/v1/purchase-orders",
+        json={
+            "vendor_id": vendors[0]["id"],
+            "channel": "whatsapp",
+            "items": [
+                {
+                    "ingredient_name": "Amul Butter",
+                    "qty": 5,
+                    "unit": "kg",
+                    "expected_unit_price": 520.0,
+                }
+            ],
+        },
+    ).json()
+
+    dispatch = client.post(f"/api/v1/purchase-orders/{po['id']}/dispatch")
+    assert dispatch.status_code == 200
+    assert dispatch.json()["purchase_order"]["status"] == "sent"
+    assert dispatch.json()["dispatch"]["mode"] == "wa_me_fallback"
+
+    reply = client.post(
+        "/api/v1/webhooks/whatsapp",
+        json={
+            "from_number": vendors[0]["whatsapp_number"],
+            "message_text": "Yes ok, confirmed! Kal subah 8 AM bhej denge.",
+        },
+    )
+    assert reply.status_code == 200
+    assert reply.json()["kind"] == "vendor_reply"
+    assert reply.json()["intent"] == "confirmed"
+    assert reply.json()["updated_po_id"] == po["id"]
+
+    msgs = client.get("/api/v1/integrations/whatsapp/messages")
+    assert msgs.status_code == 200
+    assert len(msgs.json()) >= 2

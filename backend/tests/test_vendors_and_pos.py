@@ -56,3 +56,50 @@ def test_create_and_update_purchase_order() -> None:
     )
     assert patch_resp.status_code == 200
     assert patch_resp.json()["status"] == "sent"
+
+
+def test_multi_outlet_and_po_spend_approval() -> None:
+    outlets_resp = client.get("/api/v1/outlets")
+    assert outlets_resp.status_code == 200
+    assert len(outlets_resp.json()) >= 1
+
+    new_outlet = client.post(
+        "/api/v1/outlets",
+        json={
+            "name": "Mandi Cloud Kitchen South",
+            "business_type": "cloud_kitchen",
+            "city": "Delhi",
+            "approval_threshold": 5000.0,
+        },
+    )
+    assert new_outlet.status_code == 201
+    outlet_id = new_outlet.json()["id"]
+
+    vendors = client.get("/api/v1/vendors").json()
+    high_po = client.post(
+        "/api/v1/purchase-orders",
+        headers={"X-Outlet-Id": outlet_id},
+        json={
+            "vendor_id": vendors[0]["id"],
+            "channel": "whatsapp",
+            "items": [
+                {
+                    "ingredient_name": "Amul Butter",
+                    "qty": 20,
+                    "unit": "kg",
+                    "expected_unit_price": 520.0,
+                }
+            ],
+        },
+    )
+    assert high_po.status_code == 201
+    po = high_po.json()
+    assert po["status"] == "pending_approval"
+
+    approved = client.post(
+        f"/api/v1/purchase-orders/{po['id']}/approve",
+        headers={"X-Outlet-Id": outlet_id},
+    )
+    assert approved.status_code == 200
+    assert approved.json()["status"] == "draft"
+    assert approved.json()["approved_by"] == "Owner"

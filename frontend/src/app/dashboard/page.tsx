@@ -37,7 +37,7 @@ type TabType =
   | "waste"
   | "forecast"
   | "voice";
-type POStatus = "draft" | "sent" | "confirmed" | "received" | "cancelled";
+type POStatus = "draft" | "pending_approval" | "sent" | "confirmed" | "received" | "cancelled";
 
 interface NormalizedLineItem {
   raw_description: string;
@@ -124,6 +124,28 @@ interface PurchaseOrder {
   total_estimated: number;
   dispatch_message: string;
   delivery_note: string | null;
+  approved_by?: string | null;
+  vendor_reply?: string | null;
+  vendor_quoted_price?: number | null;
+}
+
+interface OutletRecord {
+  id: string;
+  name: string;
+  business_type: string;
+  city: string | null;
+  approval_threshold: number;
+}
+
+interface WhatsAppMessageRecord {
+  id: string;
+  po_id: string | null;
+  direction: "outbound" | "inbound";
+  phone_number: string;
+  message_text: string;
+  parsed_intent: string | null;
+  quoted_unit_price: number | null;
+  delivery_eta: string | null;
 }
 
 interface MatchLineResult {
@@ -467,6 +489,11 @@ export default function DashboardPage() {
   const [voiceCalls, setVoiceCalls] = useState<VoiceCallRecord[]>([]);
   const [expandedCallId, setExpandedCallId] = useState<string | null>(null);
   const [savingCall, setSavingCall] = useState(false);
+  const [outlets, setOutlets] = useState<OutletRecord[]>([]);
+  const [activeOutletId, setActiveOutletId] = useState<string>("");
+  const [showNewOutlet, setShowNewOutlet] = useState(false);
+  const [newOutletName, setNewOutletName] = useState("");
+  const [whatsappMessages, setWhatsappMessages] = useState<WhatsAppMessageRecord[]>([]);
 
   const wsRef = useRef<WebSocket | null>(null);
   const transcriptRef = useRef<{ speaker: "mandi" | "supplier"; text: string }[]>([]);
@@ -479,26 +506,42 @@ export default function DashboardPage() {
   function authHeaders(extra?: Record<string, string>): Record<string, string> {
     const base: Record<string, string> = { ...(extra ?? {}) };
     if (accessToken) base.Authorization = `Bearer ${accessToken}`;
+    if (activeOutletId) base["X-Outlet-Id"] = activeOutletId;
     return base;
   }
 
-  async function loadAllData(tokenOverride?: string | null) {
+  async function loadAllData(tokenOverride?: string | null, outletIdOverride?: string) {
     const headers: Record<string, string> = tokenOverride
       ? { Authorization: `Bearer ${tokenOverride}` }
       : {};
+    const targetOutlet = outletIdOverride ?? activeOutletId;
+    if (targetOutlet) headers["X-Outlet-Id"] = targetOutlet;
     try {
-      const [vRes, poRes, recRes, gpoRes, expRes, wstRes, fctRes, invRes, callRes] =
-        await Promise.all([
-          fetch(`${API_BASE}/api/v1/vendors`, { headers }),
-          fetch(`${API_BASE}/api/v1/purchase-orders`, { headers }),
-          fetch(`${API_BASE}/api/v1/recipes`, { headers }),
-          fetch(`${API_BASE}/api/v1/gpo/pools`),
-          fetch(`${API_BASE}/api/v1/intelligence/expiry-alerts`, { headers }),
-          fetch(`${API_BASE}/api/v1/intelligence/waste-analytics`, { headers }),
-          fetch(`${API_BASE}/api/v1/intelligence/price-forecast`),
-          fetch(`${API_BASE}/api/v1/invoices`, { headers }),
-          fetch(`${API_BASE}/api/v1/voice/calls`, { headers }),
-        ]);
+      const [
+        vRes,
+        poRes,
+        recRes,
+        gpoRes,
+        expRes,
+        wstRes,
+        fctRes,
+        invRes,
+        callRes,
+        outRes,
+        waRes,
+      ] = await Promise.all([
+        fetch(`${API_BASE}/api/v1/vendors`, { headers }),
+        fetch(`${API_BASE}/api/v1/purchase-orders`, { headers }),
+        fetch(`${API_BASE}/api/v1/recipes`, { headers }),
+        fetch(`${API_BASE}/api/v1/gpo/pools`),
+        fetch(`${API_BASE}/api/v1/intelligence/expiry-alerts`, { headers }),
+        fetch(`${API_BASE}/api/v1/intelligence/waste-analytics`, { headers }),
+        fetch(`${API_BASE}/api/v1/intelligence/price-forecast`),
+        fetch(`${API_BASE}/api/v1/invoices`, { headers }),
+        fetch(`${API_BASE}/api/v1/voice/calls`, { headers }),
+        fetch(`${API_BASE}/api/v1/outlets`, { headers }),
+        fetch(`${API_BASE}/api/v1/integrations/whatsapp/messages`, { headers }),
+      ]);
       if (vRes.ok) {
         const vData: Vendor[] = await vRes.json();
         setVendors(vData);
@@ -512,6 +555,12 @@ export default function DashboardPage() {
       if (fctRes.ok) setForecasts(await fctRes.json());
       if (invRes.ok) setInvoiceHistory(await invRes.json());
       if (callRes.ok) setVoiceCalls(await callRes.json());
+      if (outRes.ok) {
+        const outData: OutletRecord[] = await outRes.json();
+        setOutlets(outData);
+        if (!targetOutlet && outData.length > 0) setActiveOutletId(outData[0].id);
+      }
+      if (waRes.ok) setWhatsappMessages(await waRes.json());
     } catch {
       // Backend may be offline during static build
     }
@@ -704,6 +753,64 @@ export default function DashboardPage() {
     if (res.ok) {
       const updated: PurchaseOrder = await res.json();
       setOrders((prev) => prev.map((o) => (o.id === poId ? updated : o)));
+    }
+  }
+
+  async function approvePO(poId: string) {
+    const res = await fetch(`${API_BASE}/api/v1/purchase-orders/${poId}/approve`, {
+      method: "POST",
+      headers: authHeaders(),
+    });
+    if (res.ok) {
+      const updated: PurchaseOrder = await res.json();
+      setOrders((prev) => prev.map((o) => (o.id === poId ? updated : o)));
+    }
+  }
+
+  async function dispatchPO(poId: string) {
+    const res = await fetch(`${API_BASE}/api/v1/purchase-orders/${poId}/dispatch`, {
+      method: "POST",
+      headers: authHeaders(),
+    });
+    if (res.ok) {
+      const body: {
+        purchase_order: PurchaseOrder;
+        dispatch: { mode: string; wa_me_url?: string };
+      } = await res.json();
+      setOrders((prev) => prev.map((o) => (o.id === poId ? body.purchase_order : o)));
+      const waRes = await fetch(`${API_BASE}/api/v1/integrations/whatsapp/messages`, {
+        headers: authHeaders(),
+      });
+      if (waRes.ok) setWhatsappMessages(await waRes.json());
+      if (body.dispatch.mode === "wa_me_fallback" && body.dispatch.wa_me_url) {
+        window.open(body.dispatch.wa_me_url, "_blank", "noopener,noreferrer");
+      }
+    }
+  }
+
+  async function handleSwitchOutlet(nextOutletId: string) {
+    setActiveOutletId(nextOutletId);
+    await loadAllData(accessToken, nextOutletId);
+  }
+
+  async function handleCreateOutlet(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newOutletName.trim()) return;
+    const res = await fetch(`${API_BASE}/api/v1/outlets`, {
+      method: "POST",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({
+        name: newOutletName.trim(),
+        business_type: "restaurant",
+        approval_threshold: 10000,
+      }),
+    });
+    if (res.ok) {
+      const created: OutletRecord = await res.json();
+      setOutlets((prev) => [...prev, created]);
+      setNewOutletName("");
+      setShowNewOutlet(false);
+      await handleSwitchOutlet(created.id);
     }
   }
 
@@ -1179,16 +1286,63 @@ export default function DashboardPage() {
           ))}
         </nav>
 
-        <div className="mt-auto space-y-1.5 px-2 pt-6 text-xs text-[#F2D9D5]/80">
-          <div className="truncate">{userEmail ? userEmail : "Demo outlet, Gurugram"}</div>
+        <div className="mt-auto space-y-2 px-2 pt-6 text-xs text-[#F2D9D5]/85">
+          {outlets.length > 0 ? (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] uppercase tracking-wider text-[#F2D9D5]/65">
+                  Active outlet
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowNewOutlet((v) => !v)}
+                  className="text-[11px] font-medium text-[#FDE99D] hover:underline"
+                >
+                  {showNewOutlet ? "Cancel" : "+ Outlet"}
+                </button>
+              </div>
+              <select
+                value={activeOutletId}
+                onChange={(e) => void handleSwitchOutlet(e.target.value)}
+                className="w-full rounded border border-white/20 bg-[#70161B] px-2 py-1.5 text-xs text-white"
+              >
+                {outlets.map((o) => (
+                  <option key={o.id} value={o.id}>
+                    {o.name}
+                  </option>
+                ))}
+              </select>
+              {showNewOutlet && (
+                <form onSubmit={handleCreateOutlet} className="flex gap-1.5 pt-1">
+                  <input
+                    value={newOutletName}
+                    onChange={(e) => setNewOutletName(e.target.value)}
+                    placeholder="Outlet name"
+                    className="min-w-0 flex-1 rounded border border-white/25 bg-[#70161B] px-2 py-1 text-xs text-white placeholder:text-white/50"
+                  />
+                  <button
+                    type="submit"
+                    className="rounded bg-[#FDE99D] px-2 py-1 text-[11px] font-medium text-[#192033]"
+                  >
+                    Add
+                  </button>
+                </form>
+              )}
+            </div>
+          ) : (
+            <div className="truncate">{userEmail ? userEmail : "Demo outlet, Gurugram"}</div>
+          )}
           {userEmail ? (
-            <button
-              type="button"
-              onClick={handleSignOut}
-              className="font-medium text-white hover:underline"
-            >
-              Sign out
-            </button>
+            <div className="flex items-center justify-between pt-1">
+              <span className="truncate text-[11px] text-[#F2D9D5]/70">{userEmail}</span>
+              <button
+                type="button"
+                onClick={handleSignOut}
+                className="shrink-0 font-medium text-white hover:underline"
+              >
+                Sign out
+              </button>
+            </div>
           ) : (
             <Link href="/login" className="inline-block font-medium text-white hover:underline">
               Sign in
@@ -1707,14 +1861,33 @@ export default function DashboardPage() {
                           </p>
                         </div>
                         <div className="flex flex-wrap gap-2">
-                          {po.status === "draft" && (
+                          {po.status === "pending_approval" && (
                             <button
                               type="button"
-                              onClick={() => updatePOStatus(po.id, "sent")}
-                              className="rounded border border-[#192033]/30 px-3 py-1 text-xs font-medium hover:bg-[#FCF9F2]"
+                              onClick={() => approvePO(po.id)}
+                              className="rounded bg-[#891C22] px-3 py-1 text-xs font-medium text-white hover:bg-[#70161B]"
                             >
-                              Mark sent
+                              Approve PO
                             </button>
+                          )}
+                          {po.status === "draft" && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => dispatchPO(po.id)}
+                                className="inline-flex items-center gap-1 rounded bg-[#192033] px-3 py-1 text-xs font-medium text-white hover:bg-[#252E47]"
+                              >
+                                <Send className="h-3 w-3" strokeWidth={1.5} />
+                                <span>Send via WhatsApp</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => updatePOStatus(po.id, "sent")}
+                                className="rounded border border-[#192033]/30 px-3 py-1 text-xs font-medium hover:bg-[#FCF9F2]"
+                              >
+                                Mark sent
+                              </button>
+                            </>
                           )}
                           {po.status === "sent" && (
                             <button
@@ -1734,7 +1907,7 @@ export default function DashboardPage() {
                               Mark received
                             </button>
                           )}
-                          {po.dispatch_message && (
+                          {po.dispatch_message && po.status !== "draft" && po.status !== "pending_approval" && (
                             <a
                               href={`https://wa.me/${(po.vendor_whatsapp || "").replace(
                                 /\D/g,
@@ -1742,7 +1915,7 @@ export default function DashboardPage() {
                               )}?text=${encodeURIComponent(po.dispatch_message)}`}
                               target="_blank"
                               rel="noreferrer"
-                              className="inline-flex items-center gap-1 rounded bg-[#192033] px-3 py-1 text-xs font-medium text-white"
+                              className="inline-flex items-center gap-1 rounded border border-[#192033]/30 px-3 py-1 text-xs font-medium hover:bg-[#FCF9F2]"
                             >
                               <Send className="h-3 w-3" strokeWidth={1.5} />
                               <span>WhatsApp</span>
@@ -1750,6 +1923,17 @@ export default function DashboardPage() {
                           )}
                         </div>
                       </div>
+                      {po.vendor_reply && (
+                        <div className="rounded border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs text-[#15803D]">
+                          <span className="font-medium">Supplier reply:</span> {po.vendor_reply}
+                          {po.vendor_quoted_price !== null &&
+                            po.vendor_quoted_price !== undefined && (
+                              <span className="ml-2 font-mono font-medium">
+                                (Quoted ₹{po.vendor_quoted_price.toFixed(2)})
+                              </span>
+                            )}
+                        </div>
+                      )}
                       {po.dispatch_message && (
                         <pre className="whitespace-pre-wrap rounded bg-[#FCF9F2] p-3 font-sans text-xs text-[#5C5349]">
                           {po.dispatch_message}
@@ -1757,6 +1941,38 @@ export default function DashboardPage() {
                       )}
                     </div>
                   ))
+                )}
+
+                {whatsappMessages.length > 0 && (
+                  <div className="rounded-sm border border-[#9E2A2B]/35 bg-white p-5">
+                    <h3 className="font-serif text-base font-medium">WhatsApp dispatch &amp; reply log</h3>
+                    <div className="mt-3 divide-y divide-[#192033]/10">
+                      {whatsappMessages.slice(0, 6).map((m) => (
+                        <div key={m.id} className="flex items-start justify-between gap-3 py-2 text-xs">
+                          <div>
+                            <span
+                              className={`mr-2 rounded px-1.5 py-0.5 font-mono text-[10px] uppercase ${
+                                m.direction === "outbound"
+                                  ? "bg-[#FCF9F2] text-[#5C5349]"
+                                  : "bg-emerald-50 text-[#15803D]"
+                              }`}
+                            >
+                              {m.direction}
+                            </span>
+                            <span className="font-mono text-[11px] text-[#6E655B]">
+                              {m.phone_number}
+                            </span>
+                            <p className="mt-1 text-[#192033]">{m.message_text}</p>
+                          </div>
+                          {m.parsed_intent && (
+                            <span className="shrink-0 font-mono text-[11px] text-[#891C22]">
+                              {m.parsed_intent}
+                            </span>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
                 )}
               </section>
             </div>

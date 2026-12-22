@@ -3,8 +3,12 @@ from __future__ import annotations
 import csv
 import io
 import re
+from urllib.parse import quote
 from xml.sax.saxutils import escape
 
+import httpx
+
+from app.core.config import settings
 from app.schemas.integrations import (
     AccountingExportRequest,
     POSSaleItem,
@@ -174,3 +178,66 @@ def parse_whatsapp_order_message(text: str) -> dict[str, object]:
         "parsed_items": parsed_items,
         "reply": f"Got it. Prepared draft PO for: {summary}. Reply YES to dispatch to your suppliers.",
     }
+
+
+def parse_vendor_whatsapp_reply(text: str) -> dict[str, object]:
+    """Parse a supplier's WhatsApp reply into intent, quoted price, and delivery ETA."""
+    lower = text.lower()
+    price_match = re.search(
+        r"(?:₹|rs\.?|inr|rate|price|@)\s*(\d{2,5}(?:\.\d{1,2})?)"
+        r"|(\d{2,5}(?:\.\d{1,2})?)\s*(?:/|per\s+)(?:kg|l|ltr|pcs|tin|bori)\b",
+        text,
+        re.IGNORECASE,
+    )
+    raw_price = (price_match.group(1) or price_match.group(2)) if price_match else None
+    quoted_price = float(raw_price) if raw_price else None
+    eta_match = re.search(
+        r"\b(morning|evening|tomorrow|today|kal|subah|\d{1,2}\s*(?:am|pm|baje))\b",
+        text,
+        re.IGNORECASE,
+    )
+    delivery_eta = eta_match.group(1) if eta_match else None
+
+    if any(w in lower for w in ("no", "nahi", "out of stock", "not available", "cancel")):
+        intent = "rejected"
+    elif quoted_price is not None and any(
+        w in lower for w in ("rate", "price", "₹", "rs", "/kg", "/l", "best", "final")
+    ):
+        intent = "counter_quote"
+    elif any(w in lower for w in ("yes", "ok", "haan", "confirm", "done", "bhej", "sending", "sure")):
+        intent = "confirmed"
+    elif quoted_price is not None:
+        intent = "counter_quote"
+    else:
+        intent = "message"
+
+    return {
+        "intent": intent,
+        "quoted_unit_price": quoted_price,
+        "delivery_eta": delivery_eta,
+    }
+
+
+async def dispatch_whatsapp_message(phone_number: str, message_text: str) -> dict[str, str]:
+    """Send a WhatsApp message via Meta Cloud API if configured, else return a wa.me fallback."""
+    digits = re.sub(r"\D", "", phone_number or "")
+    wa_me_url = f"https://wa.me/{digits}?text={quote(message_text)}"
+    if settings.whatsapp_access_token and settings.whatsapp_phone_number_id and digits:
+        url = f"https://graph.facebook.com/v21.0/{settings.whatsapp_phone_number_id}/messages"
+        headers = {
+            "Authorization": f"Bearer {settings.whatsapp_access_token}",
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "messaging_product": "whatsapp",
+            "to": digits,
+            "type": "text",
+            "text": {"body": message_text},
+        }
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.post(url, json=payload, headers=headers)
+            if resp.status_code >= 400:
+                raise RuntimeError(f"WhatsApp Cloud API error ({resp.status_code}): {resp.text}")
+        return {"mode": "meta_api", "status": "sent", "wa_me_url": wa_me_url}
+
+    return {"mode": "wa_me_fallback", "status": "sent", "wa_me_url": wa_me_url}

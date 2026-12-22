@@ -1,8 +1,16 @@
+from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
-POStatus = Literal["draft", "sent", "confirmed", "received", "cancelled"]
+POStatus = Literal[
+    "draft",
+    "pending_approval",
+    "sent",
+    "confirmed",
+    "received",
+    "cancelled",
+]
 POChannel = Literal["whatsapp", "email"]
 
 
@@ -50,7 +58,34 @@ class PurchaseOrderRead(BaseModel):
     items: list[POLineItem]
     dispatch_message: str
     delivery_note: str | None = None
+    approved_by: str | None = None
+    vendor_reply: str | None = None
+    vendor_quoted_price: float | None = None
 
 
 class POStatusUpdate(BaseModel):
     status: POStatus
+
+
+class OutletCreate(BaseModel):
+    name: str = Field(..., min_length=1)
+    business_type: str = "restaurant"
+    city: str | None = None
+    approval_threshold: float = Field(default=10000.0, ge=0)
+
+
+class OutletRead(OutletCreate):
+    id: str
+
+
+class WhatsAppMessageRead(BaseModel):
+    id: str
+    outlet_id: str
+    po_id: str | None = None
+    direction: Literal["outbound", "inbound"]
+    phone_number: str
+    message_text: str
+    parsed_intent: str | None = None
+    quoted_unit_price: float | None = None
+    delivery_eta: str | None = None
+    created_at: datetime | None = None
