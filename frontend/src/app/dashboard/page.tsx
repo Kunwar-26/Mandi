@@ -81,6 +81,26 @@ interface InvoiceSummary {
   status: string;
 }
 
+interface VoiceCallRecord {
+  id: string;
+  vendor_name: string;
+  to_number: string | null;
+  channel: "simulator" | "twilio";
+  item: string;
+  qty: number;
+  unit: string;
+  target_price: number | null;
+  walk_away_price: number | null;
+  language: string;
+  status: "initiated" | "in_progress" | "completed" | "failed";
+  twilio_call_sid: string | null;
+  quoted_unit_price: number | null;
+  delivery_eta: string | null;
+  summary: string | null;
+  transcript: { speaker: "mandi" | "supplier"; text: string }[];
+  created_at?: string | null;
+}
+
 interface Vendor {
   id: string;
   name: string;
@@ -444,8 +464,12 @@ export default function DashboardPage() {
     delivery_eta: string | null;
     summary: string;
   } | null>(null);
+  const [voiceCalls, setVoiceCalls] = useState<VoiceCallRecord[]>([]);
+  const [expandedCallId, setExpandedCallId] = useState<string | null>(null);
+  const [savingCall, setSavingCall] = useState(false);
 
   const wsRef = useRef<WebSocket | null>(null);
+  const transcriptRef = useRef<{ speaker: "mandi" | "supplier"; text: string }[]>([]);
   const micStreamRef = useRef<MediaStream | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const processorRef = useRef<ScriptProcessorNode | null>(null);
@@ -463,16 +487,18 @@ export default function DashboardPage() {
       ? { Authorization: `Bearer ${tokenOverride}` }
       : {};
     try {
-      const [vRes, poRes, recRes, gpoRes, expRes, wstRes, fctRes, invRes] = await Promise.all([
-        fetch(`${API_BASE}/api/v1/vendors`, { headers }),
-        fetch(`${API_BASE}/api/v1/purchase-orders`, { headers }),
-        fetch(`${API_BASE}/api/v1/recipes`, { headers }),
-        fetch(`${API_BASE}/api/v1/gpo/pools`),
-        fetch(`${API_BASE}/api/v1/intelligence/expiry-alerts`, { headers }),
-        fetch(`${API_BASE}/api/v1/intelligence/waste-analytics`, { headers }),
-        fetch(`${API_BASE}/api/v1/intelligence/price-forecast`),
-        fetch(`${API_BASE}/api/v1/invoices`, { headers }),
-      ]);
+      const [vRes, poRes, recRes, gpoRes, expRes, wstRes, fctRes, invRes, callRes] =
+        await Promise.all([
+          fetch(`${API_BASE}/api/v1/vendors`, { headers }),
+          fetch(`${API_BASE}/api/v1/purchase-orders`, { headers }),
+          fetch(`${API_BASE}/api/v1/recipes`, { headers }),
+          fetch(`${API_BASE}/api/v1/gpo/pools`),
+          fetch(`${API_BASE}/api/v1/intelligence/expiry-alerts`, { headers }),
+          fetch(`${API_BASE}/api/v1/intelligence/waste-analytics`, { headers }),
+          fetch(`${API_BASE}/api/v1/intelligence/price-forecast`),
+          fetch(`${API_BASE}/api/v1/invoices`, { headers }),
+          fetch(`${API_BASE}/api/v1/voice/calls`, { headers }),
+        ]);
       if (vRes.ok) {
         const vData: Vendor[] = await vRes.json();
         setVendors(vData);
@@ -485,6 +511,7 @@ export default function DashboardPage() {
       if (wstRes.ok) setWasteItems(await wstRes.json());
       if (fctRes.ok) setForecasts(await fctRes.json());
       if (invRes.ok) setInvoiceHistory(await invRes.json());
+      if (callRes.ok) setVoiceCalls(await callRes.json());
     } catch {
       // Backend may be offline during static build
     }
@@ -822,6 +849,51 @@ export default function DashboardPage() {
     URL.revokeObjectURL(url);
   }
 
+  useEffect(() => {
+    transcriptRef.current = transcript;
+  }, [transcript]);
+
+  async function saveVoiceCallLog(
+    turns: { speaker: "mandi" | "supplier"; text: string }[]
+  ) {
+    if (turns.length === 0 || savingCall) return;
+    setSavingCall(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/voice/calls`, {
+        method: "POST",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          vendor_name: voiceVendor,
+          channel: "simulator",
+          item: voiceItem,
+          qty: Number(voiceQty) || 1,
+          unit: voiceUnit,
+          target_price: Number(voiceTarget) || null,
+          walk_away_price: Number(voiceWalkAway) || null,
+          language: voiceLang,
+          status: "completed",
+          quoted_unit_price: extractedQuote?.quoted_unit_price ?? null,
+          delivery_eta: extractedQuote?.delivery_eta ?? null,
+          summary: extractedQuote?.summary ?? null,
+          transcript: turns,
+        }),
+      });
+      if (res.ok) {
+        const saved: VoiceCallRecord = await res.json();
+        setVoiceCalls((prev) => [saved, ...prev.filter((c) => c.id !== saved.id)]);
+        if (saved.summary) {
+          setExtractedQuote({
+            quoted_unit_price: saved.quoted_unit_price,
+            delivery_eta: saved.delivery_eta,
+            summary: saved.summary,
+          });
+        }
+      }
+    } finally {
+      setSavingCall(false);
+    }
+  }
+
   function stopVoiceCall() {
     wsRef.current?.close();
     wsRef.current = null;
@@ -841,6 +913,9 @@ export default function DashboardPage() {
     audioCtxRef.current = null;
     nextPlayTimeRef.current = 0;
     setCallState("idle");
+    if (transcriptRef.current.length > 0) {
+      void saveVoiceCallLog(transcriptRef.current);
+    }
   }
 
   function playPcm24k(base64Audio: string) {
@@ -978,7 +1053,7 @@ export default function DashboardPage() {
     setOutboundStatus(null);
     const res = await fetch(`${API_BASE}/api/v1/telephony/call`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({
         to_number: voicePhone,
         vendor_name: voiceVendor,
@@ -997,6 +1072,17 @@ export default function DashboardPage() {
     }
     const data: { call_sid: string; status: string } = await res.json();
     setOutboundStatus(`Call ${data.status} (SID: ${data.call_sid})`);
+    const listRes = await fetch(`${API_BASE}/api/v1/voice/calls`, {
+      headers: authHeaders(),
+    });
+    if (listRes.ok) setVoiceCalls(await listRes.json());
+  }
+
+  async function refreshVoiceCalls() {
+    const res = await fetch(`${API_BASE}/api/v1/voice/calls`, {
+      headers: authHeaders(),
+    });
+    if (res.ok) setVoiceCalls(await res.json());
   }
 
   async function handleExtractVoiceQuote() {
@@ -1754,6 +1840,7 @@ export default function DashboardPage() {
           )}
 
           {activeTab === "voice" && (
+            <>
             <div className="grid gap-6 lg:grid-cols-3">
               <div className="space-y-4 rounded-sm border border-[#9E2A2B]/35 bg-white p-5">
                 <div className="flex items-center justify-between">
@@ -1987,6 +2074,144 @@ export default function DashboardPage() {
                 )}
               </section>
             </div>
+
+            <div className="mt-8 border-t-2 border-[#9E2A2B] pt-4">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-[#9E2A2B]/35 pb-2">
+                <div>
+                  <h2 className="font-serif text-xl font-medium">Call history</h2>
+                  <p className="text-xs text-[#6E655B]">
+                    Saved simulator &amp; Twilio negotiation transcripts with extracted quotes
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={refreshVoiceCalls}
+                  className="rounded border border-[#192033]/30 px-3 py-1.5 text-xs font-medium hover:bg-[#FCF9F2]"
+                >
+                  Refresh
+                </button>
+              </div>
+
+              {voiceCalls.length === 0 ? (
+                <p className="rounded-sm border border-[#9E2A2B]/25 bg-white px-4 py-6 text-center text-xs text-[#6E655B]">
+                  No negotiation calls logged yet. Run a live simulator turn and click End call to
+                  persist its transcript and quote.
+                </p>
+              ) : (
+                <div className="overflow-x-auto rounded-sm border border-[#9E2A2B]/35 bg-white">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b-2 border-[#192033] bg-[#FCF9F2] text-[11px] text-[#5C5349]">
+                      <tr>
+                        <th className="px-4 py-2.5 font-medium">Supplier</th>
+                        <th className="px-4 py-2.5 font-medium">Item &amp; qty</th>
+                        <th className="px-4 py-2.5 font-medium">Channel</th>
+                        <th className="px-4 py-2.5 text-right font-medium">Quoted rate</th>
+                        <th className="px-4 py-2.5 font-medium">Status</th>
+                        <th className="px-4 py-2.5 text-right font-medium">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#9E2A2B]/15">
+                      {voiceCalls.map((call) => {
+                        const isExpanded = expandedCallId === call.id;
+                        return (
+                          <tr key={call.id} className="align-top hover:bg-[#FCF9F2]/60">
+                            <td className="px-4 py-3 font-medium text-[#192033]">
+                              <div>{call.vendor_name}</div>
+                              {call.to_number && (
+                                <div className="font-mono text-[11px] text-[#6E655B]">
+                                  {call.to_number}
+                                </div>
+                              )}
+                            </td>
+                            <td className="px-4 py-3">
+                              <div>{call.item}</div>
+                              <div className="font-mono text-[11px] text-[#6E655B]">
+                                {call.qty} {call.unit} · {call.language}
+                              </div>
+                            </td>
+                            <td className="px-4 py-3 font-mono text-[11px] uppercase text-[#5C5349]">
+                              {call.channel}
+                            </td>
+                            <td className="px-4 py-3 text-right font-mono tabular-nums">
+                              {call.quoted_unit_price !== null ? (
+                                <span className="font-medium text-[#15803D]">
+                                  ₹{call.quoted_unit_price.toFixed(2)}/{call.unit}
+                                </span>
+                              ) : (
+                                <span className="text-[#6E655B]">—</span>
+                              )}
+                            </td>
+                            <td className="px-4 py-3">
+                              <span
+                                className={`rounded px-2 py-0.5 font-mono text-[11px] ${
+                                  call.status === "completed"
+                                    ? "bg-emerald-50 text-[#15803D]"
+                                    : call.status === "failed"
+                                      ? "bg-[#FDF2F0] text-[#9E2A2B]"
+                                      : "bg-[#FDE99D] text-[#192033]"
+                                }`}
+                              >
+                                {call.status}
+                              </span>
+                              {isExpanded && (
+                                <div className="mt-3 space-y-1.5 rounded border border-[#192033]/15 bg-[#FCF9F2] p-2.5 text-[11px]">
+                                  {call.summary && (
+                                    <p className="font-medium text-[#192033]">{call.summary}</p>
+                                  )}
+                                  {call.transcript.length === 0 ? (
+                                    <p className="text-[#6E655B]">No transcript turns recorded.</p>
+                                  ) : (
+                                    call.transcript.map((turn, i) => (
+                                      <p key={i} className="leading-relaxed">
+                                        <span className="font-semibold text-[#891C22]">
+                                          {turn.speaker === "mandi" ? "Mandi" : "Supplier"}:{" "}
+                                        </span>
+                                        <span>{turn.text}</span>
+                                      </p>
+                                    ))
+                                  )}
+                                </div>
+                              )}
+                            </td>
+                            <td className="px-4 py-3 text-right">
+                              <div className="inline-flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedCallId(isExpanded ? null : call.id)
+                                  }
+                                  className="rounded border border-[#192033]/25 px-2.5 py-1 text-[11px] font-medium hover:bg-[#FCF9F2]"
+                                >
+                                  {isExpanded ? "Hide" : "Transcript"}
+                                </button>
+                                {call.quoted_unit_price !== null && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setPoItemName(call.item);
+                                      setPoQty(String(call.qty));
+                                      setPoUnit(
+                                        call.unit === "L" || call.unit === "pcs" ? call.unit : "kg"
+                                      );
+                                      setPoPrice(String(call.quoted_unit_price));
+                                      setActiveTab("orders");
+                                    }}
+                                    className="rounded bg-[#891C22] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#70161B]"
+                                  >
+                                    Create PO
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </>
           )}
 
           {activeTab === "matching" && (

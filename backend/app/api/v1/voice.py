@@ -5,13 +5,17 @@ import base64
 import contextlib
 import json
 import re
+from typing import Annotated
 
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 from google import genai
 from google.genai import types
 from pydantic import BaseModel
 
+from app.core.auth import get_current_outlet_id
 from app.core.config import settings
+from app.schemas.voice import VoiceCallCreate, VoiceCallRead
+from app.services.repository import list_voice_calls, save_voice_call
 
 router = APIRouter(prefix="/voice", tags=["voice"])
 
@@ -177,22 +181,72 @@ async def voice_negotiate_ws(
             await websocket.close()
 
 
-@router.post("/extract-quote", response_model=QuoteExtractResponse)
-async def extract_quote_from_transcript(payload: QuoteExtractRequest) -> QuoteExtractResponse:
+def parse_quote_from_transcript(
+    vendor_name: str,
+    item: str,
+    unit: str,
+    transcript: str,
+) -> QuoteExtractResponse:
     """Extract the final quoted unit price and delivery ETA from a call transcript."""
     matches = re.findall(
-        r"(?:₹|rs\.?|inr)?\s*(\d{2,5}(?:\.\d{1,2})?)", payload.transcript, re.IGNORECASE
+        r"(?:₹|rs\.?|inr)?\s*(\d{2,5}(?:\.\d{1,2})?)", transcript, re.IGNORECASE
     )
     quoted_price = float(matches[-1]) if matches else None
     eta_match = re.search(
         r"\b(morning|evening|tomorrow|today|\d{1,2}\s*(?:am|pm))\b",
-        payload.transcript,
+        transcript,
         re.IGNORECASE,
     )
     eta = eta_match.group(1) if eta_match else "Tomorrow morning"
     summary = (
-        f"{payload.vendor_name} quoted ₹{quoted_price:.2f}/{payload.unit} for {payload.item} ({eta})."
+        f"{vendor_name} quoted ₹{quoted_price:.2f}/{unit} for {item} ({eta})."
         if quoted_price is not None
-        else f"Call with {payload.vendor_name} completed; no explicit price detected."
+        else f"Call with {vendor_name} completed; no explicit price detected."
     )
     return QuoteExtractResponse(quoted_unit_price=quoted_price, delivery_eta=eta, summary=summary)
+
+
+@router.post("/extract-quote", response_model=QuoteExtractResponse)
+async def extract_quote_from_transcript(payload: QuoteExtractRequest) -> QuoteExtractResponse:
+    """Extract the final quoted unit price and delivery ETA from a call transcript."""
+    return parse_quote_from_transcript(
+        vendor_name=payload.vendor_name,
+        item=payload.item,
+        unit=payload.unit,
+        transcript=payload.transcript,
+    )
+
+
+@router.get("/calls", response_model=list[VoiceCallRead])
+async def get_voice_calls(
+    outlet_id: Annotated[str, Depends(get_current_outlet_id)],
+) -> list[VoiceCallRead]:
+    """List saved voice negotiation calls for the active outlet."""
+    return list_voice_calls(outlet_id=outlet_id)
+
+
+@router.post("/calls", response_model=VoiceCallRead)
+async def create_voice_call_log(
+    payload: VoiceCallCreate,
+    outlet_id: Annotated[str, Depends(get_current_outlet_id)],
+) -> VoiceCallRead:
+    """Persist a voice negotiation call, transcript, and auto-extracted quote."""
+    if payload.transcript and payload.quoted_unit_price is None:
+        transcript_text = "\n".join(
+            f"{'Mandi' if t.speaker == 'mandi' else 'Supplier'}: {t.text}"
+            for t in payload.transcript
+        )
+        extracted = parse_quote_from_transcript(
+            vendor_name=payload.vendor_name,
+            item=payload.item,
+            unit=payload.unit,
+            transcript=transcript_text,
+        )
+        payload = payload.model_copy(
+            update={
+                "quoted_unit_price": extracted.quoted_unit_price,
+                "delivery_eta": payload.delivery_eta or extracted.delivery_eta,
+                "summary": payload.summary or extracted.summary,
+            }
+        )
+    return save_voice_call(payload=payload, outlet_id=outlet_id)

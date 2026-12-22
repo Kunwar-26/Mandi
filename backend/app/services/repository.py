@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 from app.core.config import settings
@@ -14,6 +15,7 @@ from app.schemas.procurement import (
     VendorCreate,
     VendorRead,
 )
+from app.schemas.voice import TranscriptTurn, VoiceCallCreate, VoiceCallRead
 
 DEFAULT_OUTLET_ID = "00000000-0000-0000-0000-000000000001"
 
@@ -48,6 +50,7 @@ _MEM_VENDORS: dict[str, VendorRead] = {
 }
 _MEM_POS: dict[str, PurchaseOrderRead] = {}
 _MEM_INVOICES: list[InvoiceSummaryRead] = []
+_MEM_VOICE_CALLS: list[VoiceCallRead] = []
 
 
 def is_supabase_configured() -> bool:
@@ -423,3 +426,144 @@ def update_purchase_order_status(po_id: str, status: POStatus) -> PurchaseOrderR
         items=[],
         dispatch_message="",
     )
+
+
+def _row_to_voice_call(row: dict[str, Any]) -> VoiceCallRead:
+    raw_turns = row.get("transcript") or []
+    turns = [
+        TranscriptTurn(
+            speaker="mandi" if t.get("speaker") == "mandi" else "supplier",
+            text=str(t.get("text") or ""),
+        )
+        for t in raw_turns
+        if isinstance(t, dict)
+    ]
+    return VoiceCallRead(
+        id=str(row["id"]),
+        outlet_id=str(row["outlet_id"]),
+        vendor_name=row["vendor_name"],
+        to_number=row.get("to_number"),
+        channel=row.get("channel") or "simulator",
+        item=row["item"],
+        qty=float(row.get("qty") or 1),
+        unit=row.get("unit") or "kg",
+        target_price=float(row["target_price"]) if row.get("target_price") is not None else None,
+        walk_away_price=(
+            float(row["walk_away_price"]) if row.get("walk_away_price") is not None else None
+        ),
+        language=row.get("language") or "Hinglish",
+        status=row.get("status") or "completed",
+        twilio_call_sid=row.get("twilio_call_sid"),
+        quoted_unit_price=(
+            float(row["quoted_unit_price"]) if row.get("quoted_unit_price") is not None else None
+        ),
+        delivery_eta=row.get("delivery_eta"),
+        summary=row.get("summary"),
+        transcript=turns,
+        created_at=row.get("created_at"),
+    )
+
+
+def list_voice_calls(outlet_id: str = DEFAULT_OUTLET_ID) -> list[VoiceCallRead]:
+    """Return recent voice negotiation calls for the active outlet."""
+    if not is_supabase_configured():
+        return [c for c in reversed(_MEM_VOICE_CALLS) if c.outlet_id == outlet_id]
+
+    client = get_supabase_client()
+    resp = (
+        client.table("voice_calls")
+        .select("*")
+        .eq("outlet_id", outlet_id)
+        .order("created_at", desc=True)
+        .limit(50)
+        .execute()
+    )
+    return [_row_to_voice_call(row) for row in (resp.data or [])]
+
+
+def save_voice_call(
+    payload: VoiceCallCreate,
+    outlet_id: str = DEFAULT_OUTLET_ID,
+) -> VoiceCallRead:
+    """Persist a voice negotiation call, transcript, and extracted quote."""
+    if not is_supabase_configured():
+        record = VoiceCallRead(
+            id=f"call-{uuid.uuid4().hex[:8]}",
+            outlet_id=outlet_id,
+            created_at=datetime.now(UTC),
+            **payload.model_dump(),
+        )
+        _MEM_VOICE_CALLS.append(record)
+        return record
+
+    client = get_supabase_client()
+    row_data = {
+        "outlet_id": outlet_id,
+        "vendor_name": payload.vendor_name,
+        "to_number": payload.to_number,
+        "channel": payload.channel,
+        "item": payload.item,
+        "qty": payload.qty,
+        "unit": payload.unit,
+        "target_price": payload.target_price,
+        "walk_away_price": payload.walk_away_price,
+        "language": payload.language,
+        "status": payload.status,
+        "twilio_call_sid": payload.twilio_call_sid,
+        "quoted_unit_price": payload.quoted_unit_price,
+        "delivery_eta": payload.delivery_eta,
+        "summary": payload.summary,
+        "transcript": [t.model_dump() for t in payload.transcript],
+    }
+    resp = client.table("voice_calls").insert(row_data).execute()
+    return _row_to_voice_call(resp.data[0])
+
+
+def update_voice_call_by_sid(
+    twilio_call_sid: str,
+    *,
+    status: str,
+    quoted_unit_price: float | None = None,
+    delivery_eta: str | None = None,
+    summary: str | None = None,
+    transcript: list[TranscriptTurn] | None = None,
+) -> VoiceCallRead | None:
+    """Update a Twilio voice call record when its media stream ends."""
+    if not twilio_call_sid:
+        return None
+
+    if not is_supabase_configured():
+        for idx, call in enumerate(_MEM_VOICE_CALLS):
+            if call.twilio_call_sid == twilio_call_sid:
+                updated = call.model_copy(
+                    update={
+                        "status": status,
+                        "quoted_unit_price": quoted_unit_price,
+                        "delivery_eta": delivery_eta,
+                        "summary": summary,
+                        "transcript": transcript if transcript is not None else call.transcript,
+                    }
+                )
+                _MEM_VOICE_CALLS[idx] = updated
+                return updated
+        return None
+
+    client = get_supabase_client()
+    updates: dict[str, Any] = {
+        "status": status,
+        "quoted_unit_price": quoted_unit_price,
+        "delivery_eta": delivery_eta,
+        "summary": summary,
+        "updated_at": datetime.now(UTC).isoformat(),
+    }
+    if transcript is not None:
+        updates["transcript"] = [t.model_dump() for t in transcript]
+    resp = (
+        client.table("voice_calls")
+        .update(updates)
+        .eq("twilio_call_sid", twilio_call_sid)
+        .execute()
+    )
+    if not resp.data:
+        return None
+    return _row_to_voice_call(resp.data[0])

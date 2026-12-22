@@ -4,15 +4,19 @@ import asyncio
 import base64
 import contextlib
 import json
+from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.responses import Response
 from google import genai
 from google.genai import types
 from pydantic import BaseModel, Field
 
-from app.api.v1.voice import build_negotiation_prompt
+from app.api.v1.voice import build_negotiation_prompt, parse_quote_from_transcript
+from app.core.auth import get_current_outlet_id
 from app.core.config import settings
+from app.schemas.voice import TranscriptTurn, VoiceCallCreate
+from app.services.repository import save_voice_call, update_voice_call_by_sid
 from app.services.telephony import (
     build_twiml_stream_response,
     downsample_24k_to_8k,
@@ -36,10 +40,13 @@ class OutboundCallRequest(BaseModel):
 
 
 @router.post("/call")
-async def trigger_outbound_call(payload: OutboundCallRequest) -> dict[str, str]:
+async def trigger_outbound_call(
+    payload: OutboundCallRequest,
+    outlet_id: Annotated[str, Depends(get_current_outlet_id)],
+) -> dict[str, str]:
     """Place an outbound Twilio phone call bridged to Gemini 4 Live."""
     try:
-        return await place_outbound_twilio_call(
+        result = await place_outbound_twilio_call(
             to_number=payload.to_number,
             vendor_name=payload.vendor_name,
             item=payload.item,
@@ -49,6 +56,24 @@ async def trigger_outbound_call(payload: OutboundCallRequest) -> dict[str, str]:
             walk_away_price=payload.walk_away_price,
             language=payload.language,
         )
+        save_voice_call(
+            VoiceCallCreate(
+                vendor_name=payload.vendor_name,
+                to_number=payload.to_number,
+                channel="twilio",
+                item=payload.item,
+                qty=payload.qty,
+                unit=payload.unit,
+                target_price=payload.target_price,
+                walk_away_price=payload.walk_away_price,
+                language=payload.language,
+                status="initiated",
+                twilio_call_sid=result.get("call_sid"),
+                summary=f"Outbound call initiated to {payload.vendor_name} ({payload.to_number}).",
+            ),
+            outlet_id=outlet_id,
+        )
+        return result
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
@@ -89,9 +114,10 @@ async def twilio_media_stream(websocket: WebSocket) -> None:
         return
 
     stream_sid = ""
+    call_sid = ""
     params: dict[str, str] = {}
 
-    # Wait for Twilio's `start` event to get streamSid and customParameters
+    # Wait for Twilio's `start` event to get streamSid, callSid and customParameters
     try:
         while True:
             raw = await websocket.receive_text()
@@ -99,6 +125,7 @@ async def twilio_media_stream(websocket: WebSocket) -> None:
             if event.get("event") == "start":
                 start_info = event.get("start", {})
                 stream_sid = start_info.get("streamSid", "")
+                call_sid = start_info.get("callSid", "")
                 params = start_info.get("customParameters", {})
                 break
     except WebSocketDisconnect:
@@ -130,8 +157,11 @@ async def twilio_media_stream(websocket: WebSocket) -> None:
         speech_config=types.SpeechConfig(
             language_code="en-IN" if language == "English" else "hi-IN"
         ),
+        input_audio_transcription=types.AudioTranscriptionConfig(),
+        output_audio_transcription=types.AudioTranscriptionConfig(),
         system_instruction=types.Content(parts=[types.Part(text=sys_prompt)]),
     )
+    transcript_turns: list[TranscriptTurn] = []
 
     try:
         async with client.aio.live.connect(model="gemini-4-live", config=config) as session:
@@ -166,6 +196,20 @@ async def twilio_media_stream(websocket: WebSocket) -> None:
                             continue
                         if content.interrupted and stream_sid:
                             await websocket.send_json({"event": "clear", "streamSid": stream_sid})
+                        if content.input_transcription and content.input_transcription.text:
+                            transcript_turns.append(
+                                TranscriptTurn(
+                                    speaker="supplier",
+                                    text=content.input_transcription.text,
+                                )
+                            )
+                        if content.output_transcription and content.output_transcription.text:
+                            transcript_turns.append(
+                                TranscriptTurn(
+                                    speaker="mandi",
+                                    text=content.output_transcription.text,
+                                )
+                            )
                         if content.model_turn and content.model_turn.parts:
                             for part in content.model_turn.parts:
                                 if part.inline_data and part.inline_data.data and stream_sid:
@@ -194,3 +238,23 @@ async def twilio_media_stream(websocket: WebSocket) -> None:
                     await task
     except WebSocketDisconnect:
         return
+    finally:
+        if call_sid:
+            transcript_text = "\n".join(
+                f"{'Mandi' if t.speaker == 'mandi' else 'Supplier'}: {t.text}"
+                for t in transcript_turns
+            )
+            extracted = parse_quote_from_transcript(
+                vendor_name=vendor_name,
+                item=item,
+                unit=unit,
+                transcript=transcript_text,
+            )
+            update_voice_call_by_sid(
+                call_sid,
+                status="completed",
+                quoted_unit_price=extracted.quoted_unit_price,
+                delivery_eta=extracted.delivery_eta,
+                summary=extracted.summary,
+                transcript=transcript_turns,
+            )

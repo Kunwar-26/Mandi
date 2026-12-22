@@ -36,3 +36,33 @@ def test_extract_quote_from_transcript() -> None:
     data = resp.json()
     assert data["quoted_unit_price"] == 525.0
     assert "525.00" in data["summary"]
+
+
+def test_save_and_list_voice_calls() -> None:
+    create_resp = client.post(
+        "/api/v1/voice/calls",
+        json={
+            "vendor_name": "Gupta Dairy",
+            "channel": "simulator",
+            "item": "Amul Butter",
+            "qty": 20,
+            "unit": "kg",
+            "target_price": 520,
+            "walk_away_price": 545,
+            "language": "Hinglish",
+            "transcript": [
+                {"speaker": "mandi", "text": "Namaste, rate kya hai?"},
+                {"speaker": "supplier", "text": "₹518 per kg, delivery tomorrow morning."},
+            ],
+        },
+    )
+    assert create_resp.status_code == 200
+    saved = create_resp.json()
+    assert saved["quoted_unit_price"] == 518.0
+    assert saved["vendor_name"] == "Gupta Dairy"
+    assert len(saved["transcript"]) == 2
+
+    list_resp = client.get("/api/v1/voice/calls")
+    assert list_resp.status_code == 200
+    calls = list_resp.json()
+    assert any(c["id"] == saved["id"] for c in calls)
