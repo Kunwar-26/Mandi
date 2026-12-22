@@ -1,6 +1,7 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi.concurrency import run_in_threadpool
 
 from app.core.auth import get_current_outlet_id
 from app.core.config import settings
@@ -81,7 +82,9 @@ async def audit_uploaded_invoice(
         )
 
     try:
-        extracted = extract_invoice_with_gemini(file_bytes=file_bytes, mime_type=mime_type)
+        extracted = await run_in_threadpool(
+            extract_invoice_with_gemini, file_bytes=file_bytes, mime_type=mime_type
+        )
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Invoice extraction failed: {exc}") from exc
 

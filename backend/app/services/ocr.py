@@ -5,10 +5,13 @@ from google import genai
 from app.core.config import settings
 from app.schemas.invoice import ExtractedInvoice, ExtractedLineItem
 
+OCR_MODELS = ("gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
+
 EXTRACTION_PROMPT = """
 You are an expert Indian food-service invoice parser.
 Extract the vendor details, invoice metadata, and every line item from this supplier bill.
 Rules:
+- Read rotated, crinkled, or handwritten bills carefully (including Hindi/Marathi/English).
 - Preserve exact line-item descriptions in `raw_description`.
 - Extract `raw_qty` and `raw_unit` (e.g. kg, g, L, ml, peti, bori, tin, pcs, dozen).
 - Extract `unit_price` (INR per billed unit) and `line_total` (INR).
@@ -68,28 +71,37 @@ def demo_extracted_invoice() -> ExtractedInvoice:
 
 
 def extract_invoice_with_gemini(file_bytes: bytes, mime_type: str) -> ExtractedInvoice:
-    """Extract structured invoice fields from an image or PDF using Gemini 4 Hydrogen."""
+    """Extract structured invoice fields using Gemini with automatic model fallback."""
     if not settings.gemini_api_key:
         raise RuntimeError("GEMINI_API_KEY is not configured.")
 
-    client = genai.Client(api_key=settings.gemini_api_key)
+    client = genai.Client(
+        api_key=settings.gemini_api_key,
+        http_options={"timeout": 20000, "retry_options": {"attempts": 1}},
+    )
     encoded = base64.b64encode(file_bytes).decode("utf-8")
     media_type = "document" if mime_type == "application/pdf" else "image"
 
-    interaction = client.interactions.create(
-        model="gemini-4-hydrogen",
-        input=[
-            {"type": "text", "text": EXTRACTION_PROMPT},
-            {"type": media_type, "data": encoded, "mime_type": mime_type},
-        ],
-        response_format={
-            "type": "text",
-            "mime_type": "application/json",
-            "schema": ExtractedInvoice.model_json_schema(),
-        },
-        store=False,
-    )
-    if not interaction.output_text:
-        raise RuntimeError("Gemini returned an empty response during invoice extraction.")
+    last_error: Exception | None = None
+    for model_name in OCR_MODELS:
+        try:
+            interaction = client.interactions.create(
+                model=model_name,
+                input=[
+                    {"type": "text", "text": EXTRACTION_PROMPT},
+                    {"type": media_type, "data": encoded, "mime_type": mime_type},
+                ],
+                response_format={
+                    "type": "text",
+                    "mime_type": "application/json",
+                    "schema": ExtractedInvoice.model_json_schema(),
+                },
+                store=False,
+            )
+            if interaction.output_text:
+                return ExtractedInvoice.model_validate_json(interaction.output_text)
+        except Exception as exc:  # noqa: BLE001
+            last_error = exc
+            continue
 
-    return ExtractedInvoice.model_validate_json(interaction.output_text)
+    raise RuntimeError(f"All Gemini OCR models failed: {last_error}")
